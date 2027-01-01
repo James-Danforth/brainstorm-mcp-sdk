@@ -1,0 +1,101 @@
+boundary allow { Fs, Env, Clock, Ffi }
+use web_mcp.boundary.deadline.worker
+use web_mcp.core.archive.{pack_page, unpack_page}
+use mcp_sdk.core.jsonrpc.quote
+extern "C" fn MoveFileExA(src: RawPtr,dest: RawPtr,flags: int) -> int
+extern "C" fn CreateMutexA(sa: RawPtr,own: int,name: RawPtr) -> RawPtr
+extern "C" fn WaitForSingleObject(handle: RawPtr,ms: int) -> int
+extern "C" fn ReleaseMutex(handle: RawPtr) -> int
+extern "C" fn CloseHandle(handle: RawPtr) -> int
+pub type Page { url: str, title: str, md: str, toc: str, etag: str, stamp: int }
+pub fn cache_dir() -> str {
+  let home = Env.get("USERPROFILE") ?? "."
+  let dir = home.replace("\\","/") + "/.cache"
+  let _ = Fs.mkdir(dir)
+  let _ = Fs.mkdir(dir+"/web-mcp")
+  dir+"/web-mcp/"
+}
+pub fn lookup(root: str, url: str, pages: List<Page>) -> Page {
+  for p in pages { if p.url == url { return p } }
+  let data = read_record(root,Crypto.sha256(url))
+  if Json.is_valid(data) && (Json.get_str(data,"url") ?? "") == url {
+    return Page { url:url,title:Json.get_str(data,"title") ?? "",md:Json.get_str(data,"md") ?? "",toc:Json.get_str(data,"toc") ?? "[]",etag:Json.get_str(data,"etag") ?? "",stamp:Json.get_int(data,"stamp") ?? 0 }
+  }
+  Page { url:url,title:"",md:"",toc:"[]",etag:"",stamp:0 }
+}
+pub fn save_page(root: str,p: Page) {
+  let data = "{\"url\":" + quote(p.url) + ",\"title\":" + quote(p.title) + ",\"md\":" + quote(p.md) + ",\"toc\":" + quote(p.toc) + ",\"etag\":" + quote(p.etag) + ",\"stamp\":{p.stamp}}"
+  let key = Crypto.sha256(p.url)
+  let temp = root+key+"."+Crypto.random_hex(8)+".tmp"
+  match Fs.write_text(temp,data) { Err(_) => { return } Ok(_) => {} }
+  if publish(root,key,temp,"") && data.len() >= 1024 && data.len() <= 4194304 {
+    let _ = run_worker(key,true)
+  }
+}
+pub fn remember(pages: List<Page>,p: Page) -> List<Page> {
+  let mut fresh = [p]
+  for old in pages {
+    if old.url != p.url && fresh.len() < 50 { fresh = fresh.push(old) }
+  }
+  fresh
+}
+pub fn valid_key(key: str) -> bool {
+  if key.len() != 64 { return false }
+  for i in 0..64 {
+    if !"0123456789abcdef".contains(key.slice(i,i+1)) { return false }
+  }
+  true
+}
+pub fn read_record(root: str,key: str) -> str {
+  let path = root+key
+  let data = Fs.read_text(path+".json") ?? ""
+  if data != "" { return data }
+  match Fs.read_bytes(path+".bsc") {
+    Ok(bytes) => unpack_page(bytes)
+    Err(_) => ""
+  }
+}
+// Publish under a per-page lock. A late worker may only replace its exact input.
+fn publish(root: str,key: str,temp: str,expected: str) -> bool {
+  let path = root+key
+  let name = "Local\\BrainstormPage-"+key
+  let h = CreateMutexA(RawPtr.null(),0,RawPtr.from_str(name))
+  let mut saved = false
+  if !h.is_null() {
+    let rc = WaitForSingleObject(h,2000)
+    if rc == 0 || rc == 128 {
+      let dest = if expected == "" { path+".json" } else { path+".bsc" }
+      if expected == "" || (Fs.read_text(path+".json") ?? "") == expected {
+        saved = MoveFileExA(RawPtr.from_str(temp),RawPtr.from_str(dest),1) != 0
+        if saved && expected != "" { let _ = Fs.remove(path+".json") }
+        if saved && expected == "" && Fs.exists(path+".bsc") { let _ = Fs.remove(path+".bsc") }
+      }
+      let _ = ReleaseMutex(h)
+    }
+    let _ = CloseHandle(h)
+  }
+  if !saved { let _ = Fs.remove(temp) }
+  saved
+}
+pub fn compact_record(root: str,key: str) -> bool {
+  if !valid_key(key) { return false }
+  let data = Fs.read_text(root+key+".json") ?? ""
+  if data.len() < 1024 || data.len() > 4194304 || !Json.is_valid(data) { return false }
+  let url = Json.get_str(data,"url") ?? ""
+  if url == "" || Crypto.sha256(url) != key || (Json.get_str(data,"md") ?? "") == "" { return false }
+  let packed = pack_page(data)
+  if packed.len() >= data.len() { return false }
+  let temp = root+key+"."+Crypto.random_hex(8)+".tmp"
+  match Fs.write_bytes(temp,packed) { Err(_) => { return false } Ok(_) => {} }
+  let check = Fs.read_bytes(temp) ?? Bytes.alloc(0)
+  if unpack_page(check) != data { let _ = Fs.remove(temp)
+    return false }
+  publish(root,key,temp,data)
+}
+pub fn compact_all(root: str) -> int {
+  let mut count = 0
+  for file in (Fs.list_dir(root) ?? []) {
+    if file.len() == 69 && file.ends_with(".json") && compact_record(root,file.slice(0,64)) { count += 1 }
+  }
+  count
+}

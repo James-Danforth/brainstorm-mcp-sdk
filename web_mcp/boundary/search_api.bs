@@ -1,0 +1,12 @@
+boundary allow { Env, Fs, Ffi, Clock }
+use web_mcp.boundary.robots.request
+use web_mcp.core.url.normalize
+use web_mcp.core.web.{encode_query, results}
+pub fn search_api(root: str,query: str,limit: int) -> str {
+  let base = (Env.get("SEARXNG_URL") ?? "").trim()
+  if base == "" || normalize(base) == "" { return "{\"error\":\"Set SEARXNG_URL to an HTTPS SearXNG instance with JSON enabled\"}" }
+  let sep = if base.ends_with("/") { "" } else { "/" }
+  let r = request(root,base+sep+"search?format=json&q="+encode_query(query),"")
+  if r.status != 200 { return "{\"error\":\"Search backend unavailable\",\"status\":{r.status}}" }
+  results(r.body,limit)
+}

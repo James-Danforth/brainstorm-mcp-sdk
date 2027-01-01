@@ -1,0 +1,67 @@
+boundary allow { Fs, Ffi, Clock, Env }
+use web_mcp.boundary.index.Answer
+use web_mcp.boundary.cache.remember
+use web_mcp.boundary.github.github_search
+use web_mcp.core.catalog.catalog_search
+use web_mcp.core.github.github_query
+use web_mcp.boundary.cache.Page
+use web_mcp.boundary.index.{local_rank, search_result}
+use web_mcp.boundary.reader.load_document
+use web_mcp.boundary.robots.guarded_request
+use web_mcp.boundary.search_api.search_api
+use web_mcp.core.discovery.{seed, focus_terms, candidates}
+use web_mcp.core.search.{terms, Ranked, rank_doc}
+use web_mcp.core.url.normalize
+fn sitemap(root: str,base: str,keys: List<str>) -> List<Ranked> {
+  let host = base.split("/")[2]
+  let key = root+Crypto.sha256(host)
+  let rules = Fs.read_text(key+".robots") ?? ""
+  let mut url = "https://"+host+"/sitemap.xml"
+  for line in rules.lines() {
+    if line.to_lower().starts_with("sitemap:") {
+      let dest = normalize(line.slice(8,line.len()).trim())
+      if dest.starts_with("https://"+host+"/") && dest.ends_with(".xml") { url = dest
+        break }
+    }
+  }
+  let age = Clock.now_unix()-((Fs.read_text(key+".maptime") ?? "").to_int() ?? 0)
+  if age >= 86400 {
+    let r = guarded_request(root,url,"",true)
+    if r.status == 200 && r.body.contains("<loc>") {
+      let _ = Fs.write_text(key+".xml",r.body)
+    } else { let _ = Fs.write_text(key+".xml","") }
+    let _ = Fs.write_text(key+".maptime","{Clock.now_unix()}")
+  }
+  candidates(url,Fs.read_text(key+".xml") ?? "",true,keys)
+}
+pub fn hybrid_search(root: str,query: str,limit: int,pages: List<Page>) -> Answer {
+  if query.trim().to_lower().starts_with("github:") { return Answer { data:github_search(root,github_query(query),limit),pages:pages } }
+  if (Env.get("SEARXNG_URL") ?? "").trim() != "" { return Answer { data:search_api(root,query,limit),pages:pages } }
+  let keys = terms(query)
+  if keys.len() == 0 { return Answer { data:"{\"results\":[]}",pages:pages } }
+  let top = local_rank(root,keys,limit)
+  let base = seed(keys)
+  let focus = focus_terms(keys)
+  if base == "" || top.len() > 0 && top[0].url != base && top[0].coverage == keys.len() && rank_doc(top[0].url,top[0].title,"",focus).coverage > 0 {
+    return search_result(root,top,keys,pages)
+  }
+  let directory = catalog_search(base,focus,limit)
+  if directory != "" { return Answer { data:directory,pages:pages } }
+  let mut recent = pages
+  let start = Clock.now_ms()
+  let landing = load_document(root,base,recent,true)
+  if landing.error == "" { recent = remember(recent,landing.page) }
+  let mut links = candidates(base,landing.page.md,false,focus)
+  if links.len() == 0 && Clock.now_ms()-start < 10000 {
+    links = sitemap(root,base,focus)
+  }
+  let mut count = 0
+  for link in links {
+    if count >= 2 || Clock.now_ms()-start >= 12000 { break }
+    let doc = load_document(root,link.url,recent,true)
+    if doc.error == "" { recent = remember(recent,doc.page) }
+    count += 1
+    if doc.error == "" && link.coverage == focus.len() { break }
+  }
+  search_result(root,local_rank(root,keys,limit),keys,recent)
+}

@@ -1,0 +1,42 @@
+boundary allow { Ffi, Cli }
+use mcp_sdk.core.router.{Route, immediate, route}
+use mcp_sdk.core.schema.tool
+extern "C" fn _write(fd: int, data: RawPtr, n: int) -> int
+pub fn diagnostic(message: str) {
+  let line = message + "\n"
+  let _ = _write(2,RawPtr.from_str(line),line.len())
+}
+extern "C" fn getchar() -> int
+extern "C" fn fflush(p: RawPtr) -> int
+pub fn read_frame() -> str {
+  let buf = StrBuf.new()
+  let mut overflow = false
+  while true {
+    let ch = getchar()
+    if ch < 0 || ch > 255 { return buf.to_str() }
+    if ch == 10 {
+      if overflow { return "!" }
+      if buf.len() > 0 { return buf.to_str() }
+      continue
+    }
+    if buf.len() < 1048576 { buf.push_byte(ch) } else { overflow = true }
+  }
+  ""
+}
+pub fn emit(s: str) {
+  if s != "" { Cli.print(s)
+    let _ = fflush(RawPtr.null()) }
+}
+
+// Serve protocol requests internally. Only tool calls reach the application.
+// A route with no name signals EOF.
+pub fn next_call(server: str,tools: List<str>) -> Route {
+  while true {
+    let line = read_frame()
+    if line == "" { break }
+    let r = route(line.trim(),server,tools)
+    if r.name != "" { return r }
+    emit(r.response)
+  }
+  immediate("")
+}

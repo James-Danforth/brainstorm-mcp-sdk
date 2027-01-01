@@ -1,0 +1,40 @@
+use mcp_sdk.core.jsonrpc.{quote, decode, fields, failure, success}
+pub type Route { id: str, modern: bool, response: str, name: str, args: str }
+pub fn immediate(s: str) -> Route { Route { id:"", modern:false, response:s, name:"",args:"" } }
+pub fn route(line: str, server: str, tools: List<str>) -> Route {
+  if !Json.is_valid(line) { return immediate(failure("null",-32700,"Parse error")) }
+  let req = fields(line)
+  let id = req.get("id") ?? ""
+  let method = decode(req.get("method") ?? "")
+  if decode(req.get("jsonrpc") ?? "") != "2.0" || method == "" || id.starts_with("[") || id.starts_with("{") || id == "true" || id == "false" { return immediate(failure("null",-32600,"Invalid request")) }
+  if id == "" { return immediate("") }
+  let raw = req.get("params") ?? "{}"
+  if !raw.starts_with("{") { return immediate(failure(id,-32602,"Invalid params")) }
+  let p = fields(raw)
+  let meta = fields(p.get("_meta") ?? "")
+  let modern = decode(meta.get("io.modelcontextprotocol/protocolVersion") ?? "") == "2026-07-28"
+  let info = "\"serverInfo\":{\"name\":" + quote(server) + ",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}}}"
+  if method == "server/discover" { return immediate(success(id,"{\"supportedVersions\":[\"2026-07-28\",\"2025-11-25\"]," + info)) }
+  if method == "initialize" && modern { return immediate("") }
+  if method == "initialize" && !modern { return immediate(success(id,"{\"protocolVersion\":\"2025-11-25\"," + info)) }
+  if method == "ping" { return immediate(success(id,"{}")) }
+  if method == "tools/list" {
+    let hints = if modern { "\"resultType\":\"complete\",\"ttlMs\":86400000,\"cacheScope\":\"public\"," } else { "" }
+    return immediate(success(id,"{" + hints + "\"tools\":[" + tools.join(",") + "]}"))
+  }
+  if method == "tools/call" {
+    let name = decode(p.get("name") ?? "")
+    let args = p.get("arguments") ?? "{}"
+    for t in tools {
+      if name == (Json.get_str(t,"name") ?? "") && args.starts_with("{") {
+        return Route { id:id, modern:modern,response:"",name:name,args:args }
+      }
+    }
+    return immediate(failure(id,-32602,"Unknown tool or invalid arguments"))
+  }
+  immediate(failure(id,-32601,"Method not found"))
+}
+pub fn complete(r: Route, data: str, failed: bool) -> str {
+  let prefix = if r.modern { "\"resultType\":\"complete\"," } else { "" }
+  success(r.id,"{" + prefix + "\"content\":[{\"type\":\"text\",\"text\":" + quote(data) + "}],\"isError\":{failed}}")
+}

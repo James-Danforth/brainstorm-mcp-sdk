@@ -1,0 +1,32 @@
+boundary allow { Ffi, Fs, Clock, Env }
+use mcp_sdk.core.jsonrpc.quote
+use web_mcp.boundary.cache.cache_dir
+use web_mcp.boundary.net.{Response, empty_response, transfer_once}
+use web_mcp.core.url.normalize
+pub fn worker(root: str,id: str) -> int {
+  if id.len() != 32 { return 1 }
+  for i in 0..id.len() {
+    if !"0123456789abcdef".contains(id.slice(i,i+1)) { return 1 }
+  }
+  let job = root+id
+  let input = Fs.read_text(job+".in") ?? ""
+  let url = normalize(Json.get_str(input,"url") ?? "")
+  if url == "" { return 1 }
+  let r = transfer_once(url,Json.get_str(input,"headers") ?? "")
+  let meta = "{\"status\":{r.status},\"mime\":" + quote(r.mime) + ",\"location\":" + quote(r.location) + ",\"retry\":" + quote(r.retry) + ",\"etag\":" + quote(r.etag) + "}"
+  let _ = Fs.write_text(job+".out",meta+"\n"+r.body)
+  0
+}
+pub fn get_once(url: str,extra: str) -> Response {
+  let id = Crypto.random_hex(16)
+  let job = cache_dir()+id
+  let _ = Fs.write_text(job+".in","{\"url\":" + quote(url) + ",\"headers\":" + quote(extra) + "}")
+  let ok = run_worker(id,false)
+  let _ = Fs.remove(job+".in")
+  let data = Fs.read_text(job+".out") ?? ""
+  if Fs.exists(job+".out") { let _ = Fs.remove(job+".out") }
+  let sep = data.index_of("\n")
+  if !ok || sep < 0 { return empty_response(0) }
+  let meta = data.slice(0,sep)
+  Response {status:Json.get_int(meta,"status") ?? 0,body:data.slice(sep+1,data.len()),mime:Json.get_str(meta,"mime") ?? "",location:Json.get_str(meta,"location") ?? "",retry:Json.get_str(meta,"retry") ?? "",etag:Json.get_str(meta,"etag") ?? ""}
+}

@@ -1,0 +1,12 @@
+boundary allow { Cli, Ffi }
+
+pub fn main() -> int {
+  let tools = [tool("ping", "Check connectivity", "{}", "[]")]
+  while true {
+    let r = next_call("brainstorm-ping", tools)
+    if r.name == "" { break }
+    if members(r.args).len() > 0 { emit(failure(r.id, -32602, "Expected no arguments")) }
+    else { emit(complete(r, "pong", false)) }
+  }
+  0
+}

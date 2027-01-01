@@ -1,0 +1,54 @@
+use mcp_sdk.core.jsonrpc.quote
+use web_mcp.core.directory.{python_directory, rust_directory, react_directory}
+use web_mcp.core.discovery.seed
+use web_mcp.core.search.{words, terms, Ranked, insert_ranked}
+use web_mcp.core.web.results
+// Search link metadata only. A directory hit is never stored as a fetched page.
+pub fn catalog_search(base: str,focus: List<str>,limit: int) -> str {
+  if base == "" || focus.len() == 0 { return "" }
+  let python = base == "https://docs.python.org/3/py-modindex.html"
+  let rust = base == "https://doc.rust-lang.org/book/toc.html"
+  let react = base == "https://react.dev/reference/react/hooks"
+  if !python && !rust && !react { return "" }
+  let rows = if python { python_directory() } else if rust { rust_directory() } else { react_directory() }
+  let prefix = "https://" + base.split("/")[2]
+  let mut best: List<Ranked> = []
+  let mut snippets: Map<str,str> = Map.new()
+  for row in rows.lines() {
+    let parts = row.split("|")
+    if parts.len() < 2 { continue }
+    let label = parts[0]
+    let desc = if parts.len() > 2 { parts[2] } else { "" }
+    let name = words(label)
+    let detail = words(desc)
+    let mut score = 0
+    for key in focus {
+      let term = " " + key + " "
+      if name.contains(term) { score += 10 }
+      else if detail.contains(term) { score += 1 }
+      else { score = 0
+        break }
+    }
+    if score == 0 { continue }
+    if name.trim() == focus.join(" ") { score += 100 }
+    let url = prefix+parts[1]
+    let title = if python { "Python | "+label } else if rust { "Rust | "+label } else { "React | "+label }
+    let fallback = if rust { "The Rust Programming Language" } else if react { "Built-in React Hook" } else { "Python module reference" }
+    let snippet = if desc != "" { desc } else { fallback+" - "+label }
+    snippets = snippets.set(url,snippet)
+    best = insert_ranked(best,Ranked {url:url,title:title,score:score,coverage:focus.len()},limit)
+  }
+  if best.len() == 0 { return "" }
+  let mut results: List<str> = []
+  for hit in best {
+    let snippet = snippets.get(hit.url) ?? ""
+    results = results.push("{\"title\":" + quote(hit.title) + ",\"url\":" + quote(hit.url) + ",\"snippet\":" + quote(snippet) + "}")
+  }
+  "{\"results\":[" + results.join(",") + "]}"
+}
+verify directory_match {
+  assert(catalog_search(seed(terms("python")),terms("asyncio"),1).contains("/library/asyncio.html"))
+  assert(catalog_search(seed(terms("react")),terms("useState"),1).contains("/react/useState"))
+  assert(catalog_search(seed(terms("rust")),terms("ownership"),1).contains("ch04-00-understanding-ownership"))
+  assert(catalog_search(seed(terms("python")),terms("unlistedwidget"),1) == "")
+}

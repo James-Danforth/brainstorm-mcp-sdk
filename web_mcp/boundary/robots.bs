@@ -1,0 +1,103 @@
+boundary allow { Fs, Clock, Ffi, Env }
+use web_mcp.core.robots_policy.request_spacing
+use web_mcp.boundary.deadline.get_once
+use web_mcp.boundary.net.{Response, empty_response}
+use web_mcp.core.robots_policy.robots_policy
+use web_mcp.core.slicer.clip
+use web_mcp.core.url.{normalize, redirect}
+extern "C" fn CreateMutexA(sa: RawPtr, own: int, name: RawPtr) -> RawPtr
+extern "C" fn WaitForSingleObject(handle: RawPtr, ms: int) -> int
+extern "C" fn ReleaseMutex(handle: RawPtr) -> int
+extern "C" fn CloseHandle(handle: RawPtr) -> int
+extern "C" fn Sleep(ms: int)
+extern "C" fn GetTickCount64() -> int
+extern "C" fn WinHttpTimeToSystemTime(date: RawPtr, st: RawPtr) -> int
+extern "C" fn SystemTimeToFileTime(st: RawPtr, ft: RawPtr) -> int
+extern "C" fn malloc(n: int) -> RawPtr
+extern "C" fn free(p: RawPtr)
+fn retry_seconds(value: str) -> int {
+  let seconds = value.to_int() ?? -1
+  if seconds >= 0 { return seconds }
+  let buf = malloc(32)
+  let date = malloc(2*value.len()+2)
+  for i in 0..value.len() { date.offset(i*2).write_u8(value.byte_at(i))
+    date.offset(i*2+1).write_u8(0) }
+  date.offset(value.len()*2).write_u8(0)
+  date.offset(value.len()*2+1).write_u8(0)
+  let mut wait = 2
+  if value != "" && WinHttpTimeToSystemTime(date,buf) != 0 && SystemTimeToFileTime(buf,buf.offset(16)) != 0 {
+    wait = buf.offset(16).read_i64()/10000000-11644473600-Clock.now_unix()
+  }
+  free(date)
+  free(buf)
+  if wait < 0 { 0 } else { wait }
+}
+fn limited(url: str, extra: str, prefix: str, declared: int, after_rules: bool) -> Response {
+  for attempt in 0..2 {
+    let delay = request_spacing(declared,after_rules && attempt == 0)
+    let last = (Fs.read_text(prefix+".tick") ?? "").to_int() ?? 0
+    let elapsed = GetTickCount64()-last
+    if elapsed >= 0 && elapsed < delay {
+      if delay-elapsed > 30000 { return empty_response(429) }
+      Sleep(delay-elapsed)
+    }
+    let r = get_once(url,extra)
+    let _ = Fs.write_text(prefix+".tick","{GetTickCount64()}")
+    let sample = clip(r.body,65536).to_lower()
+    if r.status == 403 || sample.contains("cf-chl-") || sample.contains("challenge-platform/") || sample.contains("<title>captcha") || sample.contains("g-recaptcha") || sample.contains("h-captcha") || sample.contains("cf-turnstile") || sample.contains("verify you are human") {
+      let _ = Fs.write_text(prefix+".until","{Clock.now_unix()+900}")
+      return empty_response(403)
+    }
+    if r.status != 429 && r.status != 503 { return r }
+    let wait = retry_seconds(r.retry)
+    if attempt == 1 || wait > 30 {
+      let _ = Fs.write_text(prefix+".until","{Clock.now_unix()+wait}")
+      return r
+    }
+    Sleep(wait*1000)
+  }
+  empty_response(0)
+}
+fn checked(url: str, extra: str, prefix: str) -> Response {
+  let now = Clock.now_unix()
+  if ((Fs.read_text(prefix+".until") ?? "").to_int() ?? 0) > now { return empty_response(403) }
+  let host = url.split("/")[2]
+  let mut rules = Fs.read_text(prefix+".robots") ?? ""
+  let age = now-((Fs.read_text(prefix+".time") ?? "").to_int() ?? 0)
+  let refresh = age >= 86400 || age < 0 || rules == ""
+  if refresh {
+    let r = limited("https://" + host + "/robots.txt","",prefix,robots_policy(rules,"/robots.txt").delay,false)
+    if r.status == 404 || r.status == 410 { rules = "# absent" }
+    else if r.status >= 200 && r.status < 300 { rules = "# rules\n" + r.body }
+    else if r.status >= 300 && r.status < 400 { return empty_response(403) }
+    else { return empty_response(r.status) }
+    let _ = Fs.write_text(prefix+".robots",rules)
+    let _ = Fs.write_text(prefix+".time","{now}")
+  }
+  let policy = robots_policy(rules,url.slice(8+host.len(),url.len()))
+  if !policy.allowed { return empty_response(403) }
+  limited(url,extra,prefix,policy.delay,refresh)
+}
+pub fn request(root: str, original: str, extra: str) -> Response {
+  guarded_request(root,original,extra,false)
+}
+pub fn guarded_request(root: str,original: str,extra: str,discover: bool) -> Response {
+  let mut url = normalize(original)
+  for hop in 0..4 {
+    if url == "" { return empty_response(-1) }
+    if discover && url.split("/")[2] != original.split("/")[2] { return empty_response(-1) }
+    let key = Crypto.sha256(url.split("/")[2])
+    let name = "Local\\BrainstormReader-" + key
+    let lock = CreateMutexA(RawPtr.null(),0,RawPtr.from_str(name))
+    if lock.is_null() { return empty_response(0) }
+    let rc = WaitForSingleObject(lock,35000)
+    if rc != 0 && rc != 128 { let _ = CloseHandle(lock)
+      return empty_response(0) }
+    let r = checked(url,if hop == 0 { extra } else { "" },root+key)
+    let _ = ReleaseMutex(lock)
+    let _ = CloseHandle(lock)
+    if r.status != 301 && r.status != 302 && r.status != 303 && r.status != 307 && r.status != 308 { return r }
+    url = redirect(url,r.location)
+  }
+  empty_response(0)
+}

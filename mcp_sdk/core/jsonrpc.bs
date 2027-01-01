@@ -1,0 +1,107 @@
+pub fn quote(s: str) -> str {
+  let buf = StrBuf.new()
+  buf.push_byte(34)
+  let hex = "0123456789abcdef"
+  for i in 0..s.len() {
+    let b = s.byte_at(i)
+    if b == 34 || b == 92 { buf.push_byte(92)
+      buf.push_byte(b) }
+    else if b == 10 { buf.push("\\n") }
+    else if b == 13 { buf.push("\\r") }
+    else if b == 9 { buf.push("\\t") }
+    else if b < 32 { buf.push("\\u00")
+      buf.push_byte(hex.byte_at(b/16))
+      buf.push_byte(hex.byte_at(b%16)) }
+    else { buf.push_byte(b) }
+  }
+  buf.push_byte(34)
+  buf.to_str()
+}
+fn hex4(s: str, start: int) -> int {
+  let mut value = 0
+  for j in start..(start+4) {
+    value = value*16+"0123456789abcdef".index_of(s.slice(j,j+1).to_lower())
+  }
+  value
+}
+pub fn decode(s: str) -> str {
+  if s.len() < 2 || !s.starts_with("\"") { return "" }
+  if !s.contains("\\") { return s.slice(1,s.len()-1) }
+  let buf = StrBuf.new()
+  let mut i = 1
+  while i < s.len()-1 {
+    let c = s.byte_at(i)
+    i += 1
+    if c != 92 { buf.push_byte(c)
+      continue }
+    let e = s.byte_at(i)
+    i += 1
+    if e == 110 { buf.push_byte(10) }
+    else if e == 114 { buf.push_byte(13) }
+    else if e == 116 { buf.push_byte(9) }
+    else if e == 98 { buf.push_byte(8) }
+    else if e == 102 { buf.push_byte(12) }
+    else if e == 117 && i+4 <= s.len() {
+      let mut n = hex4(s,i)
+      i += 4
+      if n >= 55296 && n < 56320 && i+6 <= s.len() && s.slice(i,i+2) == "\\u" {
+        let low = hex4(s,i+2)
+        if low >= 56320 && low <= 57343 { n = 65536+(n-55296)*1024+low-56320
+          i += 6 }
+      }
+      if n >= 55296 && n <= 57343 { n = 65533 }
+      if n < 128 { buf.push_byte(n) }
+      else {
+        if n < 2048 { buf.push_byte(192+n/64) }
+        else {
+          if n < 65536 { buf.push_byte(224+n/4096) }
+          else { buf.push_byte(240+n/262144)
+            buf.push_byte(128+n/4096%64) }
+          buf.push_byte(128+n/64%64)
+        }
+        buf.push_byte(128+n%64)
+      }
+    } else { buf.push_byte(e) }
+  }
+  buf.to_str()
+}
+// Split only at depth zero. Metadata keys can contain literal dots.
+pub fn members(s: str) -> List<str> {
+  let mut out: List<str> = []
+  let mut depth = 0
+  let mut quoted = false
+  let mut start = 1
+  let mut i = 1
+  while i < s.len() {
+    let c = s.byte_at(i)
+    if quoted && c == 92 { i += 2 continue }
+    if c == 34 { quoted = !quoted }
+    if !quoted {
+      if depth == 0 && (c == 44 || i == s.len()-1) {
+        let item = s.slice(start,i).trim()
+        if item != "" { out = out.push(item) }
+        start = i+1
+      }
+      if c == 123 || c == 91 { depth += 1 }
+      if c == 125 || c == 93 { depth -= 1 }
+    }
+    i += 1
+  }
+  out
+}
+pub fn fields(s: str) -> Map<str,str> {
+  let mut obj: Map<str,str> = Map.new()
+  if !s.starts_with("{") { return obj }
+  for pair in members(s) {
+    let j = pair.index_of(":")
+    if j > 0 { obj = obj.set(decode(pair.slice(0,j).trim()),pair.slice(j+1,pair.len()).trim()) }
+  }
+  obj
+}
+pub fn reply(id: str, body: str) -> str {
+  "{\"jsonrpc\":\"2.0\",\"id\":" + id + "," + body + "}"
+}
+pub fn failure(id: str, code: int, msg: str) -> str {
+  reply(id,"\"error\":{\"code\":{code},\"message\":" + quote(msg) + "}")
+}
+pub fn success(id: str, data: str) -> str { reply(id,"\"result\":" + data) }

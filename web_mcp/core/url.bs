@@ -1,0 +1,73 @@
+pub fn public_v4(a: int,b: int,c: int,d: int) -> bool {
+  if a < 1 || a == 10 || a == 127 || a >= 224 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 { return false }
+  if a == 169 && b == 254 || a == 172 && b >= 16 && b <= 31 || a == 100 && b >= 64 && b <= 127 { return false }
+  if a == 192 && (b == 168 || b == 0 || b == 88) || a == 198 && (b == 18 || b == 19 || b == 51) || a == 203 && b == 0 && c == 113 { return false }
+  true
+}
+pub fn normalize(url: str) -> str {
+  if !url.starts_with("https://") || url.len() > 4096 { return "" }
+  for i in 0..url.len() {
+    let b = url.byte_at(i)
+    if b < 33 || b > 126 || b == 92 || b == 34 { return "" }
+  }
+  let nofrag = url.split("#")[0]
+  let q = nofrag.index_of("?")
+  let path = if q >= 0 { nofrag.slice(0,q) } else { nofrag }
+  if path.len() <= 8 { return "" }
+  let host = path.split("/")[2].to_lower()
+  if !host.contains(".") || host.ends_with(".") || host.starts_with(".") || host.contains("..") || host.len() > 253 { return "" }
+  for j in 0..host.len() {
+    let b = host.byte_at(j)
+    if !(b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 || b == 46) { return "" }
+  }
+  let mut resource = path.slice(8+host.len(),path.len())
+  if resource == "" { resource = "/" }
+  // Prevent the HTTP stack from resolving a different robots path.
+  let mut segments: List<str> = []
+  for segment in resource.split("/") {
+    let decoded = segment.to_lower().replace("%2e",".")
+    if decoded.contains("%2f") || decoded.contains("%5c") { return "" }
+    if decoded == ".." {
+      if segments.len() > 1 {
+        let mut parent: List<str> = []
+        for i in 0..(segments.len()-1) { parent = parent.push(segments[i]) }
+        segments = parent
+      }
+    } else if decoded != "." { segments = segments.push(segment) }
+  }
+  resource = segments.join("/")
+  if resource == "" { resource = "/" }
+  let mut keep: List<str> = []
+  if q >= 0 {
+    for pair in nofrag.slice(q+1,nofrag.len()).split("&") {
+      let k = pair.split("=")[0].to_lower()
+      if !k.starts_with("utm_") && k != "fbclid" && k != "gclid" && pair != "" { keep = keep.push(pair) }
+    }
+  }
+  let query = if keep.len() == 0 { "" } else { "?" + keep.join("&") }
+  "https://" + host + resource + query
+}
+pub fn redirect(url: str, dest: str) -> str {
+  if dest == "" { return "" }
+  if dest.starts_with("//") { return normalize("https:" + dest) }
+  if dest.starts_with("/") { return normalize("https://" + url.split("/")[2] + dest) }
+  if dest.contains(":") { return normalize(dest) }
+  let base = url.split("?")[0]
+  if dest.starts_with("?") { return normalize(base + dest) }
+  normalize(base.slice(0,base.last_index_of("/")+1) + dest)
+}
+verify addresses {
+  assert(redirect("https://example.org/a/b","../c") == "https://example.org/c")
+  assert(redirect("https://example.org/","http://example.org/") == "")
+  assert(!public_v4(127,1,2,3))
+  assert(!public_v4(10,1,1,1))
+  assert(!public_v4(192,168,1,1))
+  assert(!public_v4(172,31,1,1))
+  assert(!public_v4(169,254,169,254))
+  assert(!public_v4(100,127,0,1))
+  assert(public_v4(8,8,8,8))
+  assert(normalize("http://example.org") == "")
+  assert(normalize("https://[::1]/") == "")
+  assert(normalize("https://user@example.org/") == "")
+  assert(normalize("https://EXAMPLE.org?utm_id=a&b=1#x") == "https://example.org/?b=1")
+}

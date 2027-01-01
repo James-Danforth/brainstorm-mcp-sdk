@@ -1,0 +1,136 @@
+boundary allow { Ffi, Clock }
+use web_mcp.core.url.public_v4
+extern "C" fn WSAStartup(ver: int, data: RawPtr) -> int
+extern "C" fn getaddrinfo(host: RawPtr, service: RawPtr, hints: RawPtr, result: RawPtr) -> int
+extern "C" fn freeaddrinfo(info: RawPtr)
+extern "C" fn WinHttpOpen(agent: RawPtr, mode: int, proxy: RawPtr, bypass: RawPtr, flags: int) -> RawPtr
+extern "C" fn WinHttpConnect(session: RawPtr, host: RawPtr, port: int, reserved: int) -> RawPtr
+extern "C" fn WinHttpOpenRequest(conn: RawPtr, verb: RawPtr, path: RawPtr, version: RawPtr, referrer: RawPtr, accepts: RawPtr, flags: int) -> RawPtr
+extern "C" fn WinHttpSetOption(h: RawPtr, opt: int, data: RawPtr, size: int) -> int
+extern "C" fn WinHttpSetTimeouts(h: RawPtr, dns: int, conn: int, send: int, recv: int) -> int
+extern "C" fn WinHttpSendRequest(h: RawPtr, headers: RawPtr, n: int, data: RawPtr, len: int, total: int, ctx: int) -> int
+extern "C" fn WinHttpReceiveResponse(h: RawPtr, reserved: RawPtr) -> int
+extern "C" fn WinHttpQueryHeaders(h: RawPtr, info: int, name: RawPtr, buf: RawPtr, size: RawPtr, idx: RawPtr) -> int
+extern "C" fn WinHttpReadData(h: RawPtr, buf: RawPtr, size: int, count: RawPtr) -> int
+extern "C" fn WinHttpCloseHandle(h: RawPtr) -> int
+extern "C" fn calloc(count: int, size: int) -> RawPtr
+extern "C" fn free(p: RawPtr)
+pub fn startup() -> bool {
+  let data = calloc(512,1)
+  let ok = WSAStartup(514,data) == 0
+  free(data)
+  ok
+}
+// Win64 ADDRINFOA. Check all answers and pin one public A record.
+pub fn resolve(host: str) -> str {
+  let ptr = calloc(1,8)
+  let rc = getaddrinfo(RawPtr.from_str(host),RawPtr.null(),RawPtr.null(),ptr)
+  let head = ptr.read_ptr()
+  free(ptr)
+  if rc != 0 || head.is_null() { return "" }
+  let mut node = head
+  let mut ip = ""
+  while !node.is_null() {
+    let family = node.offset(4).read_i32()
+    let addr = node.offset(32).read_ptr()
+    if family == 2 {
+      let a = addr.offset(4).read_u8()
+      let b = addr.offset(5).read_u8()
+      let c = addr.offset(6).read_u8()
+      let d = addr.offset(7).read_u8()
+      if !public_v4(a,b,c,d) { ip = ""
+        break }
+      if ip == "" { ip = "{a}.{b}.{c}.{d}" }
+    } else if family != 23 || addr.offset(8).read_u8() < 32 || addr.offset(8).read_u8() > 63 {
+      ip = ""
+      break
+    }
+    node = node.offset(40).read_ptr()
+  }
+  freeaddrinfo(head)
+  ip
+}
+fn wide(s: str) -> RawPtr {
+  let p = calloc(s.len()+1,2)
+  for i in 0..s.len() { p.offset(i*2).write_u8(s.byte_at(i)) }
+  p
+}
+fn header(h: RawPtr, key: int) -> str {
+  let buf = calloc(8192,1)
+  let n = calloc(1,8)
+  n.write_i32(8192)
+  let nil = RawPtr.null()
+  let out = StrBuf.new()
+  if WinHttpQueryHeaders(h,key,nil,buf,n,nil) != 0 {
+    for i in 0..(n.read_i32()/2) { out.push_byte(buf.offset(2*i).read_u8()) }
+  }
+  free(buf)
+  free(n)
+  out.to_str()
+}
+pub type Response { status: int, body: str, mime: str, location: str, retry: str, etag: str }
+pub fn empty_response(status: int) -> Response {
+  Response { status:status,body:"",mime:"",location:"",retry:"",etag:"" }
+}
+fn transfer(h: RawPtr, ip: str, headers: str, deadline: int) -> Response {
+  let flags = calloc(1,8)
+  // Negotiate gzip/deflate. WinHTTP returns decoded bytes, so the read
+  // loop enforces the response cap even on highly compressed documents.
+  flags.write_i32(3)
+  let _ = WinHttpSetOption(h,118,flags,4)
+  flags.write_i32(7)
+  let addr = wide(ip)
+  let hdr = wide(headers)
+  let nil = RawPtr.null()
+  let ok = WinHttpSetOption(h,63,flags,4) != 0 && WinHttpSetOption(h,165,addr,ip.len()*2) != 0 && WinHttpSendRequest(h,hdr,headers.len(),nil,0,0,0) != 0 && WinHttpReceiveResponse(h,nil) != 0
+  free(addr)
+  free(hdr)
+  if !ok { free(flags)
+    return empty_response(0) }
+  let status = header(h,19).to_int() ?? 0
+  let out = StrBuf.new()
+  let chunk = calloc(16384,1)
+  let mut valid = false
+  while Clock.now_ms() <= deadline {
+    if WinHttpReadData(h,chunk,16384,flags) == 0 { break }
+    let n = flags.read_i32()
+    if n == 0 { valid = true
+      break }
+    if out.len()+n > 2097152 { break }
+    out.push(chunk.to_str(n))
+  }
+  free(flags)
+  free(chunk)
+  if !valid { return empty_response(0) }
+  Response { status:status,body:out.to_str(),mime:header(h,1).to_lower(),location:header(h,33),retry:header(h,36),etag:header(h,54) }
+}
+pub fn transfer_once(url: str, extra: str) -> Response {
+  let deadline = Clock.now_ms()+5000
+  let host = url.split("/")[2]
+  let ip = resolve(host)
+  if ip == "" { return empty_response(-1) }
+  let nil = RawPtr.null()
+  let agent = wide("BrainstormReader/0.1")
+  let domain = wide(host)
+  let path = wide(url.slice(8+host.len(),url.len()))
+  let session = WinHttpOpen(agent,1,nil,nil,0)
+  let ms = deadline-Clock.now_ms()
+  let mut result = empty_response(0)
+  if !session.is_null() && ms > 0 && WinHttpSetTimeouts(session,ms,ms,ms,ms) != 0 {
+    let conn = WinHttpConnect(session,domain,443,0)
+    if !conn.is_null() {
+      let h = WinHttpOpenRequest(conn,nil,path,nil,nil,nil,8388608)
+      if !h.is_null() {
+        let accept = if url.starts_with("https://api.github.com/search/repositories?") { "application/vnd.github+json" } else { "text/markdown, text/html;q=0.9" }
+        result = transfer(h,ip,"Accept: " + accept + "\r\n" + extra,deadline)
+        let _ = WinHttpCloseHandle(h)
+      }
+      let _ = WinHttpCloseHandle(conn)
+    }
+  }
+  if !session.is_null() { let _ = WinHttpCloseHandle(session) }
+  free(agent)
+  free(domain)
+  free(path)
+  result
+}

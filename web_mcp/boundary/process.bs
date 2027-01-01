@@ -1,0 +1,37 @@
+boundary allow { Ffi }
+extern "C" fn GetModuleFileNameW(module: RawPtr, path: RawPtr, size: int) -> int
+extern "C" fn CreateProcessW(app: RawPtr, cmd: RawPtr, pa: RawPtr, ta: RawPtr, inherit: int, flags: int, env: RawPtr, cwd: RawPtr, si: RawPtr, pi: RawPtr) -> int
+extern "C" fn TerminateProcess(proc: RawPtr, code: int) -> int
+extern "C" fn WaitForSingleObject(handle: RawPtr, ms: int) -> int
+extern "C" fn CloseHandle(handle: RawPtr) -> int
+extern "C" fn calloc(count: int, size: int) -> RawPtr
+extern "C" fn free(p: RawPtr)
+
+// Win64 STARTUPINFO and PROCESS_INFORMATION. Only the random job ID
+// crosses the command line. No inherited handles or protocol stdout.
+pub fn run_worker(id: str,background: bool) -> bool {
+  let app = calloc(32768,2)
+  let cmd = calloc(128,2)
+  let si = calloc(104,1)
+  let pi = calloc(24,1)
+  let nil = RawPtr.null()
+  let args = if background { "web-mcp --pack " + id } else { "web-mcp --transfer " + id }
+  for i in 0..args.len() { cmd.offset(i*2).write_u8(args.byte_at(i)) }
+  si.write_i32(104)
+  let mut ok = false
+  if GetModuleFileNameW(nil,app,32768) > 0 && CreateProcessW(app,cmd,nil,nil,0,134217728,nil,nil,si,pi) != 0 {
+    let handle = pi.read_ptr()
+    ok = background || WaitForSingleObject(handle,5000) == 0
+    if !ok {
+      let _ = TerminateProcess(handle,1)
+      let _ = WaitForSingleObject(handle,1000)
+    }
+    let _ = CloseHandle(handle)
+    let _ = CloseHandle(pi.offset(8).read_ptr())
+  }
+  free(app)
+  free(cmd)
+  free(si)
+  free(pi)
+  ok
+}

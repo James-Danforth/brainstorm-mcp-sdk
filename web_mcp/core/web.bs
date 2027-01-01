@@ -1,0 +1,78 @@
+use mcp_sdk.core.jsonrpc.{quote, decode, members, fields}
+use mcp_sdk.core.schema.tool
+use web_mcp.core.md_convert.markdown
+use web_mcp.core.slicer.clip
+use web_mcp.core.url.normalize
+pub fn web_tools() -> List<str> {
+  let url = "\"url\":{\"type\":\"string\",\"format\":\"uri\"}"
+  let query = "\"query\":{\"type\":\"string\",\"description\":\"Search query\"}"
+  let search = tool("search","Search cache and docs. github: queries the public GitHub API.","{" + query + ",\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10,\"default\":5}}","[\"query\"]")
+  let fetch = tool("fetch","Read an outline and Markdown slice","{" + url + ",\"section_id\":{\"type\":\"string\",\"description\":\"Optional section ID from a prior TOC\"},\"max_tokens\":{\"type\":\"integer\",\"minimum\":100,\"maximum\":2000,\"default\":500}}","[\"url\"]")
+  let find = tool("find_in_page","Find ranked passages","{" + url + "," + query + ",\"max_matches\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":5,\"default\":3}}","[\"url\",\"query\"]")
+  [search,fetch,find]
+}
+pub fn valid_args(name: str,args: str) -> bool {
+  let obj = fields(args)
+  if obj.len() != members(args).len() { return false }
+  if name != "search" && normalize(decode(obj.get("url") ?? "")) == "" { return false }
+  if name != "fetch" && decode(obj.get("query") ?? "").trim() == "" { return false }
+  for k in obj.keys() {
+    let raw = obj.get(k) ?? ""
+    if k == "url" && name != "search" { continue }
+    if k == "query" && name != "fetch" && decode(raw).len() <= 512 { continue }
+    if k == "section_id" && name == "fetch" && raw.starts_with("\"") { continue }
+    let n = raw.to_int() ?? -1
+    if raw != "{n}" { return false }
+    if name == "search" && k == "limit" && n >= 1 && n <= 10 { continue }
+    if name == "fetch" && k == "max_tokens" && n >= 100 && n <= 2000 { continue }
+    if name == "find_in_page" && k == "max_matches" && n >= 1 && n <= 5 { continue }
+    return false
+  }
+  true
+}
+pub fn encode_query(query: str) -> str {
+  let out = StrBuf.new()
+  let hex = "0123456789ABCDEF"
+  for i in 0..query.len() {
+    let b = query.byte_at(i)
+    if b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 { out.push_byte(b) }
+    else { out.push("%")
+      out.push_byte(hex.byte_at(b/16))
+      out.push_byte(hex.byte_at(b%16)) }
+  }
+  out.to_str()
+}
+pub fn results(data: str,limit: int) -> str {
+  if !Json.is_valid(data) { return "{\"error\":\"Invalid search response\"}" }
+  let raw = fields(data).get("results") ?? ""
+  if !raw.starts_with("[") { return "{\"error\":\"Search results unavailable\"}" }
+  let mut items: List<str> = []
+  for item in members(raw) {
+    let entry = fields(item)
+    let url = normalize(decode(entry.get("url") ?? ""))
+    if url == "" { continue }
+    let title = clip(markdown(decode(entry.get("title") ?? "")),140)
+    let snippet = clip(markdown(decode(entry.get("content") ?? "")),320)
+    items = items.push("{\"title\":" + quote(title) + ",\"url\":" + quote(url) + ",\"snippet\":" + quote(snippet) + "}")
+    if items.len() == limit { break }
+  }
+  "{\"results\":[" + items.join(",") + "]}"
+}
+pub fn blocked(url: str,status: int) -> str {
+  "{\"blocked\":true,\"url\":" + quote(url) + ",\"status\":{status},\"reason\":\"Blocked by host or robots.txt\"}"
+}
+pub fn extract(body: str,mime: str) -> str {
+  if mime.starts_with("text/markdown") || mime.starts_with("text/plain") { return body.replace("\r\n","\n").trim() }
+  markdown(body)
+}
+pub fn shell_page(md: str) -> bool {
+  let sample = clip(md,1500).to_lower()
+  md.len() < 50 || sample.contains("enable javascript") || sample.contains("javascript is required")
+}
+verify search_fixture {
+  let data = "{\"results\":[{\"title\":\"One\",\"url\":\"https://example.com/\",\"content\":\"<b>First</b>\"}]}"
+  assert(results(data,1).contains("First"))
+  assert(!valid_args("search","{\"query\":\"abc\",\"limit\":11}"))
+  assert(valid_args("fetch","{\"url\":\"https://example.com/\"}"))
+  assert(shell_page(extract("<div></div>","text/html")))
+}
