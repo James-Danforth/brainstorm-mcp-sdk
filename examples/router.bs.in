@@ -1,0 +1,19 @@
+// Standalone servers do not have the compiler's generated tool dispatcher.
+pub fn route(line: str, server: str, tools: List<str>) -> Route {
+  let r = dispatch(line,server,"0.1.0",tools)
+  if r.name == "" { return r }
+  for t in tools {
+    if r.name == (Json.get_str(t,"name") ?? "") { return r }
+  }
+  immediate(failure(r.id,-32602,"Unknown tool or invalid arguments"))
+}
+pub fn complete(r: Route, data: str, failed: bool) -> str {
+  let prefix = if r.modern { "\"resultType\":\"complete\"," } else { "" }
+  success(r.id,"{" + prefix + "\"content\":[{\"type\":\"text\",\"text\":" + quote(data) + "}],\"isError\":{failed}}")
+}
+
+verify quoted_rpc_keys {
+  let obj = fields("{\"a:b\":1,\"x\\\":y\":2}")
+  assert((obj.get("a:b") ?? "") == "1")
+  assert((obj.get("x\":y") ?? "") == "2")
+}

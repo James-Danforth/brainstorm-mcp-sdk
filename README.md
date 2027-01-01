@@ -75,6 +75,17 @@ WinHTTP uses direct HTTPS on port 443. Use ASCII hostnames and percent-encoded U
 
 The per-user cache is under %USERPROFILE%\.cache\web-mcp. URL hashes name the entries. Compression provides no confidentiality. Page and robots freshness lasts 24 hours. Expired files remain on disk until replaced. The process keeps up to 50 recently used pages. A separate in-process cache reuses up to 32 successful nonempty searches for up to 15 seconds. Fetch and find calls clear it. Changes from other processes may take that long to appear.
 
+## Updating shared modules
+
+From this directory run `node sdk.mjs check-sync ../brainstorm` to compare the
+standalone sources against a sibling Brainstorm checkout. Run
+`node sdk.mjs sync ../brainstorm` to refresh them, then run the strict tests,
+release build and offline test suite. Normal builds need no sibling checkout.
+Edit the standard library for shared protocol and codec changes. The standalone
+tool check and response format live in `examples/router.bs.in`. The Brainstorm
+packaging tool in `examples/sync.bs.in` selects the required functions, adapts
+module names and caps cache varints at four bytes.
+
 ## BSC storage
 
 The reader publishes JSON before starting a hidden compression worker from the same binary. For records from 1 KiB through 4 MiB it keeps BSC only if smaller, verifies the written archive against the entire input, then checks for a newer write under a per-page mutex. Interrupted jobs leave readable JSON. Run `dist\web-mcp.exe compact` to process existing records. The output is the number converted. Invalid archives are treated as cache misses.
