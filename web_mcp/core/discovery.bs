@@ -1,0 +1,80 @@
+use web_mcp.core.search.{terms, Ranked, insert_ranked, rank_doc}
+use web_mcp.core.url.redirect
+pub fn seed(keys: List<str>) -> str {
+  let topics = " " + keys.join(" ") + " "
+  if topics.contains(" cargo ") { return "https://doc.rust-lang.org/cargo/toc.html" }
+  if topics.contains(" rustc ") { return "https://doc.rust-lang.org/rustc/toc.html" }
+  if topics.contains(" css ") { return "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference" }
+  if topics.contains(" javascript ") || topics.contains(" js ") { return "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects" }
+  if topics.contains(" fetch ") && topics.contains(" mdn ") { return "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API" }
+  let sources = [
+  "python asyncio itertools functools dataclasses pathlib threading pip|https://docs.python.org/3/py-modindex.html",
+  "rust rustlang ownership borrowing lifetimes|https://doc.rust-lang.org/book/toc.html",
+  "llvm clang llvmir|https://llvm.org/docs/",
+  "mdn javascript js css html webapi fetch|https://developer.mozilla.org/en-US/docs/Web",
+  "dotnet csharp azure microsoft powershell|https://learn.microsoft.com/en-us/",
+  "aws amazon ec2 s3 lambda|https://docs.aws.amazon.com/",
+  "kubernetes kubectl k8s pods|https://kubernetes.io/docs/concepts/",
+  "react reactjs usestate useeffect hooks|https://react.dev/reference/react/hooks",
+  "go golang goroutine|https://go.dev/doc/",
+  "mcp modelcontextprotocol|https://modelcontextprotocol.io/llms.txt"
+  ]
+  for key in keys {
+    for row in sources {
+      let pair = row.split("|")
+      if (" " + pair[0] + " ").contains(" " + key + " ") { return pair[1] }
+    }
+  }
+  ""
+}
+// A domain word alone should not send us to unrelated pages on that domain.
+pub fn focus_terms(keys: List<str>) -> List<str> {
+  let mut focused: List<str> = []
+  for key in keys {
+    if !(" python rust rustlang llvm mdn javascript js aws react reactjs microsoft kubernetes k8s golang mcp ").contains(" " + key + " ") {
+      focused = focused.push(key)
+    }
+  }
+  if focused.len() == 0 { keys } else { focused }
+}
+pub fn candidates(base: str,body: str,xml: bool,keys: List<str>) -> List<Ranked> {
+  let mut items: List<Ranked> = []
+  let open = if xml { "<loc>" } else { "](" }
+  let close = if xml { "</loc>" } else { ")" }
+  let mut pos = 0
+  let prefix = "https://" + base.split("/")[2] + "/"
+  for i in 0..12000 {
+    let a = body.index_of_from(open,pos)
+    if a < 0 { break }
+    let b = body.index_of_from(close,a+open.len())
+    if b < 0 { break }
+    pos = b+close.len()
+    if b-a > 512 { continue }
+    let raw = body.slice(a+open.len(),b).trim()
+    if raw.starts_with("#") || raw.contains("?") { continue }
+    let mut label = ""
+    if !xml {
+      let from = if a > 120 { a-120 } else { 0 }
+      let before = body.slice(from,a)
+      let j = before.last_index_of("[")
+      if j >= 0 { label = before.slice(j+1,before.len()) }
+    }
+    let dest = redirect(base,raw)
+    if !dest.starts_with(prefix) || dest == base || dest.ends_with(".pdf") || dest.ends_with(".zip") { continue }
+    let path = dest.slice(prefix.len(),dest.len())
+    let target = rank_doc(path,label,"",keys)
+    if target.score > 0 {
+      items = insert_ranked(items,target with {url:dest},5)
+    }
+  }
+  items
+}
+verify links {
+  let base = "https://docs.python.org/3/py-modindex.html"
+  let keys = terms("python asyncio")
+  assert(seed(keys) == base)
+  let links = candidates(base,"[asyncio](library/asyncio.html#x) [asyncio](https://example.com/asyncio)",false,keys)
+  assert(links.len() == 1)
+  assert(links[0].url == "https://docs.python.org/3/library/asyncio.html")
+  assert(candidates(base,"<url><loc>https://docs.python.org/asyncio</loc></url>",true,keys).len() == 1)
+}

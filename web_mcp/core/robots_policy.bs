@@ -1,0 +1,75 @@
+pub type Policy { allowed: bool, delay: int }
+fn applies(pattern: str, path: str) -> bool {
+  let exact = pattern.ends_with("$")
+  let rule = if exact { pattern.slice(0,pattern.len()-1) } else { pattern }
+  let mut pos = 0
+  for part in rule.split("*") {
+    if part == "" { continue }
+    let n = path.index_of_from(part,pos)
+    if n < 0 || pos == 0 && !rule.starts_with("*") && n != 0 { return false }
+    pos = n+part.len()
+  }
+  !exact || pos == path.len() || rule.ends_with("*")
+}
+pub fn robots_policy(text: str, path: str) -> Policy {
+  let mut group = 0
+  let mut best = 0
+  let mut seen = false
+  let mut length = -1
+  let mut allowed = true
+  let mut delay = 0
+  for line in text.lines() {
+    let row = line.split("#")[0].trim()
+    let pos = row.index_of(":")
+    if pos < 0 { continue }
+    let key = row.slice(0,pos).trim().to_lower()
+    let value = row.slice(pos+1,row.len()).trim()
+    if key == "user-agent" {
+      if seen { group = 0
+        seen = false }
+      if value == "*" && group == 0 { group = 1 }
+      if value != "" && "brainstormreader/0.1".starts_with(value.to_lower()) { group = 2 }
+      continue
+    }
+    seen = true
+    if group == 0 || group < best { continue }
+    if group > best { best = group
+      length = -1
+      allowed = true
+      delay = 0 }
+    if key == "crawl-delay" {
+      let parts = value.split(".")
+      let secs = parts[0].to_int() ?? 0
+      let frac = if parts.len() > 1 { (parts[1]+"000").slice(0,3).to_int() ?? 0 } else { 0 }
+      if secs >= 86400 { delay = 86400000 }
+      else if secs*1000+frac > delay { delay = secs*1000+frac }
+    }
+    if (key == "allow" || key == "disallow") && value != "" && applies(value,path) {
+      if value.len() > length || value.len() == length && key == "allow" {
+        length = value.len()
+        allowed = key == "allow"
+      }
+    }
+  }
+  Policy { allowed:allowed,delay:delay }
+}
+// The rules check is metadata. Only the first permitted document after
+// that check can omit the fallback pause. Always respect a site's delay.
+pub fn request_spacing(declared: int, after_rules: bool) -> int {
+  if after_rules || declared > 1500 { declared } else { 1500 }
+}
+verify spacing {
+  assert(request_spacing(0,true) == 0)
+  assert(request_spacing(0,false) == 1500)
+  assert(request_spacing(250,true) == 250)
+  assert(request_spacing(250,false) == 1500)
+  assert(request_spacing(3000,true) == 3000)
+  assert(!robots_policy("User-agent: *\nDisallow: /","/doc").allowed)
+  assert(robots_policy("User-agent: *\nAllow: /","/doc").delay == 0)
+}
+verify policies {
+  let rules = "User-Agent: *\nDisallow: /private*\nAllow: /private/open\nCrawl-delay: 2.5"
+  assert(!robots_policy(rules,"/private/path").allowed)
+  assert(robots_policy(rules,"/private/open").allowed)
+  assert(robots_policy(rules,"/").delay == 2500)
+}

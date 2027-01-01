@@ -1,0 +1,36 @@
+use mcp_sdk.core.jsonrpc.{quote, decode, members, fields}
+use web_mcp.core.slicer.clip
+// Explicit opt-in only. Keep GitHub's native repository search qualifiers intact.
+pub fn github_query(query: str) -> str {
+  let q = query.trim()
+  if q.to_lower().starts_with("github:") { return q.slice(7,q.len()).trim() }
+  ""
+}
+pub fn repository_results(body: str,limit: int) -> str {
+  if !Json.is_valid(body) { return "" }
+  let raw = fields(body).get("items") ?? ""
+  if !raw.starts_with("[") { return "" }
+  let mut rows: List<str> = []
+  for item in members(raw) {
+    let repo = fields(item)
+    let name = decode(repo.get("full_name") ?? "")
+    let url = decode(repo.get("html_url") ?? "")
+    if name == "" || name.split("/").len() != 2 || url != "https://github.com/"+name || (repo.get("private") ?? "") != "false" { continue }
+    let lang = decode(repo.get("language") ?? "")
+    let stars = Json.get_int(item,"stargazers_count") ?? 0
+    let label = if lang == "" { "" } else { lang+" | " }
+    let desc = decode(repo.get("description") ?? "").trim()
+    let snippet = clip(label+"{stars} stars | "+desc,320)
+    rows = rows.push("{\"title\":" + quote(name) + ",\"url\":" + quote(url) + ",\"snippet\":" + quote(snippet) + "}")
+    if rows.len() == limit { break }
+  }
+  "{\"results\":[" + rows.join(",") + "]}"
+}
+verify github {
+  assert(github_query("GitHub: brainstorm user:James-Danforth") == "brainstorm user:James-Danforth")
+  assert(github_query("ordinary search") == "")
+  let data = "{\"items\":[{\"private\":true,\"full_name\":\"a/b\",\"html_url\":\"https://github.com/a/b\"},{\"private\":false,\"full_name\":\"a/c\",\"html_url\":\"https://github.com/a/c\",\"description\":\"test\"}]}"
+  let result = repository_results(data,1)
+  assert(result.contains("a/c"))
+  assert(!result.contains("a/b"))
+}

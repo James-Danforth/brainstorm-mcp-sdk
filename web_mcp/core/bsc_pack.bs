@@ -1,0 +1,103 @@
+// Adapted from brainstorm/stdlib/bsc/core/binpack.bs. See BSC-LICENSE.
+pub type VarintRead {
+  val: int
+  next_pos: int
+}
+
+pub fn push_varint(buf: List<int>, n: int) -> List<int> {
+  let mut out = buf
+  let mut v = if n < 0 { 0 } else { n }
+  while v >= 128 {
+    out = out.push((v & 127) | 128)
+    v = v >> 7
+  }
+  out.push(v & 127)
+}
+
+pub fn read_varint(raw: Bytes, pos: int) -> VarintRead {
+  let mut p = pos
+  let mut val = 0
+  let mut shift = 0
+  let n = raw.len()
+  while p < n && shift < 28 {
+    let b = raw.get(p)
+    p = p + 1
+    val = val | ((b & 127) << shift)
+    if (b & 128) == 0 {
+      break
+    }
+    shift = shift + 7
+  }
+  VarintRead { val: val, next_pos: p }
+}
+
+fn hex_nibble(b: int) -> int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 97 && b <= 102 { return b - 97 + 10 }
+  if b >= 65 && b <= 70 { return b - 65 + 10 }
+  0
+}
+
+fn nibble_hex(n: int) -> str {
+  let h = "0123456789abcdef"
+  h.slice(n & 15, (n & 15) + 1)
+}
+
+pub fn push_hex32(buf: List<int>, hex: str) -> List<int> {
+  let mut out = buf
+  let mut i = 0
+  while i < 64 && i + 1 < hex.len() {
+    let hi = hex_nibble(hex.byte_at(i))
+    let lo = hex_nibble(hex.byte_at(i + 1))
+    out = out.push((hi << 4) | lo)
+    i = i + 2
+  }
+  out
+}
+
+pub fn read_hex32(raw: Bytes, start: int) -> str {
+  let sb = StrBuf.new()
+  let mut i = 0
+  while i < 32 {
+    let b = raw.get(start + i)
+    sb.push(nibble_hex(b >> 4))
+    sb.push(nibble_hex(b & 15))
+    i = i + 1
+  }
+  sb.to_str()
+}
+
+pub fn push_str(buf: List<int>, s: str) -> List<int> {
+  let slen = s.len()
+  let mut out = push_varint(buf, slen)
+  let mut i = 0
+  while i < slen {
+    out = out.push(s.byte_at(i))
+    i = i + 1
+  }
+  out
+}
+
+pub fn read_str_slice(raw: Bytes, start: int, slen: int) -> str {
+  if slen <= 0 {
+    return ""
+  }
+  let tmp = Bytes.alloc(slen)
+  let mut i = 0
+  while i < slen {
+    tmp.set(i, raw.get(start + i))
+    i = i + 1
+  }
+  tmp.to_str()
+}
+
+pub fn ints_to_bytes(xs: List<int>) -> Bytes {
+  let n = xs.len()
+  let b = Bytes.alloc(n)
+  let mut i = 0
+  while i < n {
+    b.set(i, xs[i] & 255)
+    i = i + 1
+  }
+  b
+}

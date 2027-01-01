@@ -1,0 +1,31 @@
+name: CI
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Brainstorm 0.1.10
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'brainstorm.zip'
+          Invoke-WebRequest 'https://github.com/James-Danforth/brainstorm/releases/download/v0.1.10/brainstorm-windows-x86_64.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '464e27958af9b13c1aa029bf4139d39ae1265ee10821889f44c8be0a1e9f9bca') {
+            throw 'Unexpected Brainstorm archive digest'
+          }
+          $install = Join-Path $env:USERPROFILE '.brainstorm'
+          Expand-Archive $archive -DestinationPath $install -Force
+          Add-Content $env:GITHUB_PATH $install
+      - run: brainstorm test --strict
+      - run: brainstorm build --release
+      - run: node test.mjs

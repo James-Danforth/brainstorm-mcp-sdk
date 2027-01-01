@@ -1,0 +1,82 @@
+boundary allow { Fs, Clock, Env, Ffi }
+use web_mcp.boundary.cache.remember
+use web_mcp.boundary.cache.{valid_key, read_record}
+use mcp_sdk.core.jsonrpc.quote
+use web_mcp.boundary.cache.{Page, lookup}
+use web_mcp.core.discovery.focus_terms
+use web_mcp.core.search.{Ranked, insert_ranked, lexicon, rank_doc, passage}
+use web_mcp.core.url.normalize
+pub fn index_page(root: str,p: Page) {
+  let dir = root+"index/"
+  let _ = Fs.mkdir(dir)
+  let key = Crypto.sha256(p.url)
+  let path = dir+key
+  let files = Fs.list_dir(dir) ?? []
+  if files.len() >= 256 && !Fs.exists(path) {
+    let mut oldest = ""
+    let mut stamp = Clock.now_unix()+1
+    for file in files {
+      if file.len() != 64 { continue }
+      let raw = Fs.read_text(dir+file) ?? ""
+      let n = raw.index_of("\n")
+      let when = if n > 0 { raw.slice(0,n).to_int() ?? 0 } else { 0 }
+      if when < stamp { oldest = file
+        stamp = when }
+    }
+    if oldest == "" { return }
+    let _ = Fs.remove(dir+oldest)
+  }
+  let title = p.title.replace("\r"," ").replace("\n"," ")
+  let _ = Fs.write_text(path,"{p.stamp}\n" + p.url + "\n" + title + "\n" + lexicon(p.md))
+}
+// Migrate existing reader entries once without fetching any URLs.
+fn migrate(root: str) {
+  if Fs.exists(root+"search-v1") { return }
+  let empty: List<Page> = []
+  let mut n = 0
+  for file in (Fs.list_dir(root) ?? []) {
+    if !(file.ends_with(".json") && file.len() == 69 || file.ends_with(".bsc") && file.len() == 68) { continue }
+    let key = file.slice(0,64)
+    if !valid_key(key) { continue }
+    let raw = read_record(root,key)
+    let url = normalize(Json.get_str(raw,"url") ?? "")
+    if url == "" || Crypto.sha256(url) != key { continue }
+    let page = lookup(root,url,empty)
+    if page.md != "" && Clock.now_unix()-page.stamp < 86400 { index_page(root,page)
+      n += 1 }
+    if n >= 256 { break }
+  }
+  let _ = Fs.write_text(root+"search-v1","1")
+}
+pub fn local_rank(root: str, keys: List<str>,limit: int) -> List<Ranked> {
+  migrate(root)
+  let mut top: List<Ranked> = []
+  let now = Clock.now_unix()
+  let focus = focus_terms(keys)
+  for file in (Fs.list_dir(root+"index") ?? []) {
+    if file.len() != 64 { continue }
+    let raw = Fs.read_text(root+"index/"+file) ?? ""
+    let row = raw.split("\n")
+    if row.len() != 4 || now-(row[0].to_int() ?? 0) >= 86400 { continue }
+    let hit = rank_doc(row[1],row[2],row[3],keys)
+    if hit.coverage*2 < keys.len() { continue }
+    if Crypto.sha256(row[1]) != file || (!Fs.exists(root+file+".json") && !Fs.exists(root+file+".bsc")) { continue }
+    if hit.coverage < keys.len() && rank_doc(row[1],row[2],row[3],focus).coverage == 0 { continue }
+    if hit.coverage*2 >= keys.len() { top = insert_ranked(top,hit,limit) }
+  }
+  top
+}
+pub type Answer { data: str, pages: List<Page> }
+pub fn search_result(root: str,top: List<Ranked>,keys: List<str>,pages: List<Page>) -> Answer {
+  let mut recent = pages
+  let focus = focus_terms(keys)
+  let mut items: List<str> = []
+  for hit in top {
+    let page = lookup(root,hit.url,recent)
+    if page.md == "" || Clock.now_unix()-page.stamp >= 86400 { continue }
+    recent = remember(recent,page)
+    let text = passage(page.md,focus)
+    items = items.push("{\"title\":" + quote(hit.title) + ",\"url\":" + quote(hit.url) + ",\"snippet\":" + quote(text) + "}")
+  }
+  Answer { data:"{\"results\":[" + items.join(",") + "]}",pages:recent }
+}

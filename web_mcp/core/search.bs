@@ -1,0 +1,133 @@
+use web_mcp.core.slicer.clip
+// Token boundaries preserve digits and non-ASCII bytes. Split API paths and symbols.
+pub fn words(s: str) -> str {
+  let buf = StrBuf.new()
+  buf.push(" ")
+  let mut space = true
+  let low = s.to_lower()
+  for i in 0..low.len() {
+    let c = low.byte_at(i)
+    if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c >= 128 {
+      buf.push_byte(c)
+      space = false
+    } else if !space {
+      buf.push(" ")
+      space = true
+    }
+  }
+  if !space { buf.push(" ") }
+  buf.to_str()
+}
+pub fn terms(query: str) -> List<str> {
+  let mut keys: List<str> = []
+  let mut seen = " a an the on to in for is are how can do does i with of and or what use using docs documentation "
+  for term in words(query).split(" ") {
+    if term == "" || seen.contains(" " + term + " ") { continue }
+    keys = keys.push(term)
+    seen = seen + term + " "
+    if keys.len() == 12 { break }
+  }
+  keys
+}
+pub type Ranked { url: str, title: str, score: int, coverage: int }
+pub fn insert_ranked(items: List<Ranked>, item: Ranked, limit: int) -> List<Ranked> {
+  if item.score <= 0 { return items }
+  let mut out: List<Ranked> = []
+  let mut added = false
+  for prev in items {
+    if prev.url == item.url {
+      if prev.score >= item.score { return items }
+      continue
+    }
+    if !added && item.score > prev.score { out = out.push(item)
+      added = true }
+    if out.len() < limit { out = out.push(prev) }
+  }
+  if !added && out.len() < limit { out = out.push(item) }
+  out
+}
+// Per-document term frequencies. Keep the first 32k distinct terms.
+pub fn lexicon(md: str) -> str {
+  let mut counts: Map<str,int> = Map.new()
+  for token in words(md).split(" ") {
+    if token == "" || token.len() > 96 { continue }
+    let n = counts.get(token) ?? 0
+    if n < 20 { counts = counts.set(token,n+1) }
+    if counts.len() >= 32768 { break }
+  }
+  let buf = StrBuf.new()
+  for token in counts.keys() {
+    buf.push(" " + token + ":")
+    buf.push_int(counts.get(token) ?? 0)
+  }
+  buf.push(" ")
+  buf.to_str()
+}
+pub fn rank_doc(url: str,title: str,index: str,keys: List<str>) -> Ranked {
+  let label = words(title)
+  let path = words(url)
+  let mut score = 0
+  let mut covered = 0
+  for term in keys {
+    let key = " " + term + " "
+    let pos = index.index_of(" " + term + ":")
+    let mut points = 0
+    if pos >= 0 {
+      let start = pos+term.len()+2
+      let end = index.index_of_from(" ",start)
+      if end > start { points = index.slice(start,end).to_int() ?? 0 }
+    }
+    if label.contains(key) { points += 60 }
+    if path.contains(key) { points += 25 }
+    if points > 0 { covered += 1
+      score += points }
+  }
+  Ranked {url:url,title:title,score:covered*1200+score,coverage:covered}
+}
+pub fn passage(md: str,keys: List<str>) -> str {
+  let mut best = -100
+  let mut result = ""
+  for block in md.split("\n\n") {
+    // Once a matching paragraph wins, skip normalization of paragraphs
+    // which cannot contain any of the requested words.
+    let lower = block.to_lower()
+    if best > 5 {
+      let mut possible = false
+      for term in keys {
+        if lower.contains(term) { possible = true
+          break }
+      }
+      if !possible { continue }
+    }
+    let low = words(block)
+    let mut score = 0
+    let mut at = 0
+    for term in keys {
+      if low.contains(" " + term + " ") {
+        score += 12
+        at = lower.index_of(term)
+      }
+    }
+    if block.len() > 45 { score += 2 }
+    if block.contains("](") { score -= 3 }
+    if block.contains("\n-") || block.contains("\n|") { score -= 6 }
+    if block.starts_with("#") || block.starts_with("---") { score -= 2 }
+    if low.starts_with(" " + keys[0] + " ") { score += 3 }
+    if score > best {
+      let mut start = if at > 100 { at-100 } else { 0 }
+      while start < block.len() && block.byte_at(start) >= 128 && block.byte_at(start) < 192 { start += 1 }
+      result = clip(block.slice(start,block.len()).trim(),320)
+      best = score
+    }
+    if best >= keys.len()*12+5 { break }
+  }
+  result
+}
+verify ranking {
+  let keys = terms("How do I use Python asyncio?")
+  assert(keys.len() == 2)
+  let doc = rank_doc("https://docs.python.org/","Tasks",lexicon("asyncio asyncio"),keys)
+  assert(doc.coverage == 2)
+  assert(doc.score == 2427)
+  assert(passage("first\n\nasyncio tasks",keys) == "asyncio tasks")
+}

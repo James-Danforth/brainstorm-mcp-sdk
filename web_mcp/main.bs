@@ -1,0 +1,86 @@
+boundary allow { Cli, Ffi, Clock, Fs, Env }
+use mcp_sdk.boundary.stdio.next_call
+use web_mcp.boundary.cache.{valid_key, read_record, compact_record}
+use web_mcp.boundary.discovery.hybrid_search
+use web_mcp.boundary.reader.load_document
+use web_mcp.boundary.cache.{Page, cache_dir, remember}
+use web_mcp.boundary.deadline.worker
+use web_mcp.core.slicer.{render, find_matches}
+use web_mcp.core.url.normalize
+use web_mcp.core.web.{web_tools, valid_args}
+use mcp_sdk.boundary.stdio.emit
+use mcp_sdk.core.jsonrpc.{quote, decode, fields, failure}
+use mcp_sdk.core.router.complete
+use web_mcp.boundary.index.Answer
+fn execute(root: str,name: str,args: str,pages: List<Page>) -> Answer {
+  let params = fields(args)
+  let query = decode(params.get("query") ?? "")
+  if name == "search" { return hybrid_search(root,query,Json.get_int(args,"limit") ?? 5,pages) }
+  let url = normalize(decode(params.get("url") ?? ""))
+  let loaded = load_document(root,url,pages,false)
+  if loaded.error != "" { return Answer {data:loaded.error,pages:pages} }
+  let page = loaded.page
+  let cached = loaded.cached
+  let data = if name == "fetch" { render(page.md,page.title,url,cached,page.toc,decode(params.get("section_id") ?? ""),Json.get_int(args,"max_tokens") ?? 500) }
+  else { find_matches(page.md,url,query,Json.get_int(args,"max_matches") ?? 3) }
+  Answer {data:data,pages:remember(pages,page)}
+}
+pub fn main() -> int {
+  let mode = Cli.arg(0) ?? "serve"
+  if mode == "--transfer" && !startup() {
+    diagnostic("Winsock initialization failed")
+    return 1
+  }
+  let mut root = if mode == "serve" { "" } else { cache_dir() }
+  if mode == "--catalog-export" {
+    let key = Cli.arg(1) ?? ""
+    if !valid_key(key) { return 1 }
+    let data = read_record(root,key)
+    if data == "" { return 1 }
+    match Fs.write_text(root+key+".export",data) { Ok(_) => { return 0 } Err(_) => { return 1 } }
+  }
+  if mode == "--pack" { let _ = compact_record(root,Cli.arg(1) ?? "")
+    return 0 }
+  if mode == "compact" { emit("{compact_all(root)}")
+    return 0 }
+  if mode == "--transfer" { return worker(root,Cli.arg(1) ?? "") }
+  let mut pages: List<Page> = []
+  if mode != "serve" {
+    let value = Cli.arg(1) ?? ""
+    let args = if mode == "fetch" { "{\"url\":" + quote(value) + "}" } else { "{\"query\":" + quote(value) + "}" }
+    if (mode != "fetch" && mode != "search") || !valid_args(mode,args) { diagnostic("Usage: web-mcp serve | fetch <https-url> | search <query>")
+      return 2 }
+    let result = execute(root,mode,args,pages)
+    if result.data.starts_with("{\"error\"") { diagnostic(result.data)
+      return 1 }
+    emit(result.data)
+    return 0
+  }
+  let tools = web_tools()
+  let mut recent: Map<str,str> = Map.new()
+  let mut expires = 0
+  while true {
+    let r = next_call("web-mcp",tools)
+    if r.name == "" { break }
+    if !valid_args(r.name,r.args) { emit(failure(r.id,-32602,"Invalid tool arguments")) }
+    else {
+      let now = Clock.now_ms()
+      if now >= expires || r.name != "search" || recent.len() >= 32 {
+        recent = Map.new()
+        expires = now+15000
+      }
+      let prior = recent.get(r.args) ?? ""
+      if prior != "" { emit(complete(r,prior,false))
+        continue }
+      if root == "" { root = cache_dir() }
+      let result = execute(root,r.name,r.args,pages)
+      if r.name == "search" && result.data.starts_with("{\"results\":[{") && r.args.len() <= 4096 {
+        recent = recent.set(r.args,result.data)
+      }
+      pages = result.pages
+      if !Json.is_valid(result.data) { emit(failure(r.id,-32603,"Internal error")) }
+      else { emit(complete(r,result.data,result.data.starts_with("{\"error\""))) }
+    }
+  }
+  0
+}

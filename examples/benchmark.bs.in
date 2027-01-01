@@ -1,0 +1,8 @@
+boundary allow { Cli, Fs }
+
+pub fn main() -> int {
+  let html = Fs.read_text(Cli.arg(0) ?? "") ?? ""
+  let md = markdown(html)
+  Cli.print("{\"md\":" + quote(md) + ",\"toc\":" + outline(sections(md)) + "}")
+  0
+}

@@ -1,0 +1,89 @@
+pub fn tag_end(s: str, start: int) -> int {
+  let mut i = start
+  let mut q = 0
+  while i < s.len() {
+    let c = s.byte_at(i)
+    if q != 0 { if c == q { q = 0 } }
+    else if c == 34 || c == 39 { q = c }
+    else if c == 62 { return i }
+    i += 1
+  }
+  s.len()
+}
+pub fn tag_name(raw: str) -> str {
+  let mut i = 0
+  while i < raw.len() && raw.byte_at(i) > 32 && (i == 0 || raw.byte_at(i) != 47) { i += 1 }
+  raw.slice(0,i).to_lower()
+}
+pub fn attr(raw: str, key: str) -> str {
+  let mut i = 0
+  while i < raw.len() {
+    while i < raw.len() && raw.byte_at(i) <= 32 { i += 1 }
+    let start = i
+    while i < raw.len() && raw.byte_at(i) > 32 && raw.byte_at(i) != 61 { i += 1 }
+    let k = raw.slice(start,i).to_lower()
+    while i < raw.len() && raw.byte_at(i) <= 32 { i += 1 }
+    if i >= raw.len() || raw.byte_at(i) != 61 { continue }
+    i += 1
+    while i < raw.len() && raw.byte_at(i) <= 32 { i += 1 }
+    if i >= raw.len() { break }
+    let c = raw.byte_at(i)
+    let quoted = c == 34 || c == 39
+    if quoted { i += 1 }
+    let v = i
+    while i < raw.len() {
+      if quoted && raw.byte_at(i) == c || !quoted && raw.byte_at(i) <= 32 { break }
+      i += 1
+    }
+    if k == key { return raw.slice(v,i) }
+    i += 1
+  }
+  ""
+}
+pub fn clean(html: str) -> str {
+  let out = StrBuf.new()
+  let lower = html.to_lower()
+  let mut i = 0
+  let mut skip = ""
+  let mut depth = 0
+  while i < html.len() {
+    let p = html.index_of_from("<",i)
+    if p < 0 { if depth == 0 { out.push(html.slice(i,html.len())) }
+      break }
+    if depth == 0 { out.push(html.slice(i,p)) }
+    if p+4 <= html.len() && html.slice(p,p+4) == "<!--" {
+      let end = html.index_of_from("-->",p+4)
+      if end < 0 { break }
+      i = end+3
+      continue
+    }
+    let j = tag_end(html,p+1)
+    if j >= html.len() { break }
+    let raw = html.slice(p+1,j).trim()
+    let t = tag_name(raw)
+    i = j+1
+    if t == "script" || t == "style" {
+      let k = lower.index_of_from("</" + t + ">",i)
+      if k < 0 { break }
+      i = k+t.len()+3
+      continue
+    }
+    if depth > 0 {
+      if t == skip && !raw.ends_with("/") { depth += 1 }
+      if t == "/" + skip { depth -= 1 }
+      continue
+    }
+    if (" head nav aside footer svg noscript template iframe ").contains(" " + t + " ") || attr(raw,"aria-hidden").to_lower() == "true" || attr(raw,"style").to_lower().replace(" ","").replace("\t","").replace("\n","").replace("\r","").contains("display:none") {
+      if !raw.ends_with("/") && !(" img input br hr link meta source area base col embed param track wbr ").contains(" " + t + " ") {
+        skip = t
+        depth = 1
+      }
+      continue
+    }
+    out.push(html.slice(p,i))
+  }
+  out.to_str()
+}
+verify hidden {
+  assert(clean("<nav>junk</nav><div aria-hidden='true'><div>hide</div></div>yes<!--x-->") == "yes")
+}

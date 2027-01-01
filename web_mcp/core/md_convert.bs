@@ -1,0 +1,104 @@
+use web_mcp.core.html_clean.{tag_end, tag_name, attr, clean}
+pub fn entities(s: str) -> str {
+  s.replace("&#8212;","-").replace("&#160;"," ").replace("&#187;",">").replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&nbsp;"," ").replace("&#39;","'").replace("&apos;","'").replace("&amp;","&")
+}
+pub fn region(s: str, tag: str) -> str {
+  let low = s.to_lower()
+  let p = low.index_of("<" + tag)
+  if p < 0 { return "" }
+  let start = tag_end(s,p+1)+1
+  let end = low.index_of_from("</" + tag + ">",start)
+  if end < start { return "" }
+  s.slice(start,end)
+}
+pub fn primary(s: str) -> str {
+  for name in ["main","article"] {
+    let part = region(s,name)
+    if part != "" { return part }
+  }
+  let mut best = ""
+  let mut score = 0
+  let mut start = 0
+  let low = s.to_lower()
+  while start < s.len() {
+    let a = low.index_of_from("<div",start)
+    if a < 0 { break }
+    let b = low.index_of_from("</div>",a)
+    if b < 0 { break }
+    let block = s.slice(a,b)
+    let density = block.len()*100/(10+block.count_byte(60,0,block.len()))
+    if density > score && block.len()*3 >= s.len() { best = block
+      score = density }
+    start = b+6
+  }
+  if best != "" && (!low.contains("<h1") || best.to_lower().contains("<h1")) { best } else { s }
+}
+pub fn markdown(html: str) -> str {
+  let s = primary(clean(html))
+  let out = StrBuf.new()
+  let mut i = 0
+  let mut pre = false
+  let mut link = ""
+  let mut cols = 0
+  let mut first = false
+  let mut ordered = false
+  while i < s.len() {
+    let p = s.index_of_from("<",i)
+    let end = if p < 0 { s.len() } else { p }
+    let part = entities(s.slice(i,end))
+    if pre { out.push(part) } else {
+      let mut space = false
+      for j in 0..part.len() {
+        let c = part.byte_at(j)
+        if c > 32 { out.push_byte(c) } else if !space { out.push(" ") }
+        space = c <= 32
+      }
+    }
+    if p < 0 { break }
+    let j = tag_end(s,p+1)
+    let raw = s.slice(p+1,j).trim()
+    let t = tag_name(raw)
+    i = j+1
+    if t == "pre" { out.push("\n\n" + "```" + "\n")
+      pre = true }
+    else if t == "/pre" { out.push("\n```\n\n")
+      pre = false }
+    else if !pre {
+      if t.len() == 2 && t.starts_with("h") && t.byte_at(1) >= 49 && t.byte_at(1) <= 54 { out.push("\n\n" + "######".slice(0,t.byte_at(1)-48) + " ") }
+      else if t.starts_with("/h") || t == "p" || t == "/p" || t == "/div" || t == "/ul" || t == "/ol" { out.push("\n\n") }
+      else if t == "br" { out.push("\n") }
+      else if t == "ol" || t == "ul" { ordered = t == "ol" }
+      else if t == "li" { out.push(if ordered { "\n1. " } else { "\n- " }) }
+      else if t == "code" || t == "/code" { out.push("`") }
+      else if t == "a" {
+        link = entities(attr(raw,"href"))
+        if link.to_lower().starts_with("javascript:") || link.to_lower().starts_with("data:") { link = "" }
+        if link != "" { out.push("[") }
+      }
+      else if t == "/a" && link != "" { out.push("](" + link + ")")
+        link = "" }
+      else if t == "table" { first = true
+        out.push("\n\n") }
+      else if t == "tr" { cols = 0
+        out.push("\n|") }
+      else if t == "/td" || t == "/th" { out.push("|")
+        cols += 1 }
+      else if t == "/tr" && first { first = false
+        out.push("\n|")
+        for k in 0..cols { out.push("---|") }
+      }
+    }
+  }
+  let result = StrBuf.new()
+  let mut blank = true
+  for line in out.to_str().lines() {
+    if line.trim().starts_with("```") { pre = !pre }
+    let text = if pre { line } else { line.trim() }
+    if pre || text != "" || !blank { result.push_line(text) }
+    blank = text == ""
+  }
+  result.to_str().trim()
+}
+example markdown {
+  given "<main><h2>Help</h2><p>See <a href='/a'>this</a></p></main>" -> "## Help\n\nSee [this](/a)"
+}

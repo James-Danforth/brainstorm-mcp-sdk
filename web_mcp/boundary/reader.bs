@@ -1,0 +1,35 @@
+boundary allow { Fs, Ffi, Env, Clock }
+use mcp_sdk.core.jsonrpc.quote
+use web_mcp.boundary.cache.{lookup, save_page}
+use web_mcp.core.md_convert.{entities, region}
+use web_mcp.core.slicer.{clip, sections, outline}
+use web_mcp.core.web.{blocked, extract, shell_page}
+pub type Loaded { page: Page, cached: bool, error: str }
+pub fn load_document(root: str,url: str,pages: List<Page>,discover: bool) -> Loaded {
+  let mut page = lookup(root,url,pages)
+  let mut cached = page.md != "" && Clock.now_unix()-page.stamp < 86400
+  if !cached {
+    let headers = if page.etag != "" && !page.etag.contains("\r") && !page.etag.contains("\n") { "If-None-Match: " + page.etag + "\r\n" } else { "" }
+    let r = guarded_request(root,url,headers,discover)
+    if r.status == 304 && page.md != "" {
+      cached = true
+      page = page with { stamp:Clock.now_unix() }
+    } else if r.status == 403 || r.status == 429 || r.status == 401 || r.status == 503 {
+      return Loaded {page:page,cached:false, error:blocked(url,r.status) }
+    } else if r.status < 200 || r.status >= 300 {
+      return Loaded {page:page,cached:false, error:"{\"error\":\"HTTPS request failed or destination denied\",\"status\":{r.status}}" }
+    } else {
+      if r.mime != "" && !r.mime.starts_with("text/") && !r.mime.starts_with("application/xhtml") { return Loaded {page:page,cached:false,error:"{\"error\":\"Unsupported media type\"}"} }
+      let md = extract(r.body,r.mime)
+      if shell_page(md) { return Loaded {page:page,cached:false,error:"{\"js_required\":true,\"url\":" + quote(url) + ",\"reason\":\"Empty body or JS shell detected\"}"} }
+      let parts = sections(md)
+      let fallback = if parts.len() > 1 { parts[1].heading } else { url }
+      let title = if r.mime.starts_with("text/html") { entities(region(r.body,"title")).trim() } else { "" }
+      page = Page { url:url,title:if title == "" { fallback } else { clip(title,160) },md:md,toc:outline(parts),etag:r.etag,stamp:Clock.now_unix() }
+    }
+    save_page(root,page)
+  }
+
+  if !cached || !Fs.exists(root+"index/"+Crypto.sha256(url)) { index_page(root,page) }
+  Loaded {page:page,cached:cached,error:""}
+}

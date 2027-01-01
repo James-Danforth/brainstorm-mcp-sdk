@@ -1,0 +1,8 @@
+// Both supported MCP revisions default to JSON Schema 2020-12.
+use mcp_sdk.core.jsonrpc.quote
+pub fn tool(name: str, desc: str, props: str, required: str) -> str {
+  "{\"name\":" + quote(name) + ",\"description\":" + quote(desc) + ",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":" + props + ",\"required\":" + required + ",\"additionalProperties\":false}}"
+}
+pub fn with_output(definition: str, properties: str, required: str) -> str {
+  definition.slice(0,definition.len()-1) + ",\"outputSchema\":{\"type\":\"object\",\"properties\":" + properties + ",\"required\":" + required + "}}"
+}

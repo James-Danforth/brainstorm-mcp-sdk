@@ -1,0 +1,32 @@
+boundary allow { Cli, Fs, Clock }
+pub fn main() -> int {
+  let root = Cli.arg(0) ?? ""
+  let mut files: List<str> = []
+  for name in (Fs.list_dir(root) ?? []) {
+    if name.ends_with(".json") {
+      files = files.push(Fs.read_text(root+"/"+name) ?? "")
+    }
+  }
+  for trial in 0..4 {
+    let mut packed: List<Bytes> = []
+    let mut size = 0
+    let start = Clock.now_ms()
+    for data in files {
+      let b = if data.len() >= 1024 { pack_page(data) } else { Bytes.alloc(0) }
+      let use_raw = b.len() == 0 || b.len() >= data.len()
+      size += if use_raw { data.len() } else { b.len() }
+      packed = packed.push(if use_raw { Bytes.alloc(0) } else { b })
+    }
+    let mid = Clock.now_ms()
+    let mut decoded: List<str> = []
+    for i in 0..files.len() {
+      decoded = decoded.push(if packed[i].len() > 0 { unpack_page(packed[i]) } else { files[i] })
+    }
+    let finish = Clock.now_ms()
+    for i in 0..files.len() {
+      if files[i] != decoded[i] { return 1 }
+    }
+    Cli.print("{size} {mid-start} {finish-mid}")
+  }
+  0
+}

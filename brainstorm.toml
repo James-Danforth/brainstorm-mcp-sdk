@@ -1,0 +1,14 @@
+[package]
+name = "web-mcp"
+version = "0.1.0"
+entry = "web_mcp/main.bs"
+[capabilities]
+cli = true
+ffi = true
+clock = true
+env = ["USERPROFILE","SEARXNG_URL"]
+net = true
+http = ["https://*"]
+[capabilities.fs]
+read = ["**"]
+write = ["**"]

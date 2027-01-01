@@ -1,0 +1,21 @@
+boundary allow { Fs, Clock, Env, Ffi }
+use web_mcp.boundary.robots.guarded_request
+use web_mcp.core.github.repository_results
+use web_mcp.core.web.encode_query
+pub fn github_search(root: str,q: str,limit: int) -> str {
+  if q == "" { return "{\"error\":\"Supply a repository query after github:\"}" }
+  let url = "https://api.github.com/search/repositories?q="+encode_query(q)+"&per_page={limit}"
+  let path = root+Crypto.sha256(url)+".repos"
+  let cached = Fs.read_text(path) ?? ""
+  let pos = cached.index_of("\n")
+  if pos > 0 && Clock.now_unix()-(cached.slice(0,pos).to_int() ?? 0) < 3600 {
+    let data = cached.slice(pos+1,cached.len())
+    if Json.is_valid(data) { return data }
+  }
+  let r = guarded_request(root,url,"",true)
+  if r.status != 200 { return "{\"error\":\"GitHub repository search unavailable\",\"status\":{r.status}}" }
+  let result = repository_results(r.body,limit)
+  if result == "" { return "{\"error\":\"Invalid GitHub search response\"}" }
+  let _ = Fs.write_text(path,"{Clock.now_unix()}\n"+result)
+  result
+}
