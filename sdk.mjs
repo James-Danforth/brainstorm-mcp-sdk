@@ -7,15 +7,28 @@ import assert from 'node:assert/strict'
 
 const start=performance.now()
 const [mode,target]=process.argv.slice(2)
-if(!['init','test'].includes(mode)||!target){
-  console.error('node sdk.mjs init <new-directory> | test <server.exe>')
+if(!['init','test','sync','check-sync'].includes(mode)||!target){
+  console.error('node sdk.mjs init <new-directory> | test <server.exe> | sync|check-sync <brainstorm-directory>')
   process.exit(2)
 }
 const run=(exe,args,input='',cwd=process.cwd())=>execFileSync(exe,args,
   {cwd,input,encoding:'utf8',timeout:60000,windowsHide:true}).trim()
 let exe=resolve(target)
+const read=file=>readFileSync(fileURLToPath(new URL(file,import.meta.url)),'utf8')
+if(mode==='sync'||mode==='check-sync'){
+  const root=fileURLToPath(new URL('.',import.meta.url))
+  const dir=join(root,'.brainstorm','sync')
+  mkdirSync(dir,{recursive:true})
+  run('brainstorm',['apply','--strict'],['=== file brainstorm.toml ===','[package]',
+    'name = "sync"','entry = "boundaries/main.bs"','[capabilities]','cli = true',
+    '[capabilities.fs]','read = ["**"]','write = ["mcp_sdk/**","web_mcp/core/**"]',
+    '=== file boundaries/main.bs ===',read('examples/sync.bs.in')].join('\n'),dir)
+  run('brainstorm',['build'],'',dir)
+  execFileSync(join(dir,'dist',process.platform==='win32'?'sync.exe':'sync'),[exe,mode],
+    {cwd:root,stdio:'inherit',windowsHide:true})
+  process.exit(0)
+}
 if(mode==='init'){
-  const read=file=>readFileSync(fileURLToPath(new URL(file,import.meta.url)),'utf8')
   const files=['core/jsonrpc.bs','core/schema.bs','core/router.bs','boundary/stdio.bs']
   const batch=['=== file brainstorm.toml ===','[package]','name = "server"',
     'entry = "boundaries/main.bs"','[capabilities]','cli = true','ffi = true',

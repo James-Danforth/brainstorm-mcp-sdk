@@ -1,19 +1,20 @@
-use web_mcp.core.bsc_entropy.{lz77_huff_compress, lz77_huff_decompress}
-use web_mcp.core.bsc_pack.{push_varint, read_varint, push_hex32, read_hex32, push_str, ints_to_bytes}
+use web_mcp.core.bsc_entropy.{compress_profile, decode_profile}
+use web_mcp.core.bsc_pack.{read_varint, write_number, write_section}
 // BSC5 JSON profile: one dictionary value, one chunk referring to token
 // zero, no postings (the reader keeps a separate ranked search index).
 pub fn pack_page(data: str) -> Bytes {
-  let raw = push_str([1],data)
-  let packed = lz77_huff_compress(raw)
-  let mut bytes = push_hex32(push_varint([66,83,67,53,1],data.len()),Crypto.sha256(data))
-  bytes = push_varint(bytes,packed.len())
-  for b in packed { bytes = bytes.push(b) }
-  let postings = lz77_huff_compress([0])
-  bytes = push_varint(bytes,postings.len())
-  for b in postings { bytes = bytes.push(b) }
-  for b in [0,3,1,1,0] { bytes = bytes.push(b) }
-  // Verify the compressed stream before handing it to the entropy decoder.
-  let archive = ints_to_bytes(bytes)
+  let dict = ByteBuf.new()
+  dict.push(1)
+  write_number(dict,data.len())
+  dict.push_bytes(Bytes.from_str(data))
+  let out = ByteBuf.new()
+  out.push_bytes(Bytes.from_hex("4253433501"))
+  write_number(out,data.len())
+  out.push_bytes(Bytes.from_hex(Crypto.sha256(data)))
+  write_section(out,compress_profile(dict.to_bytes(),64,16))
+  // Fixed empty postings section followed by the single token chunk.
+  out.push_bytes(Bytes.from_hex("0a020000020000010001000003010100"))
+  let archive = out.to_bytes()
   archive.append(Bytes.from_hex(Crypto.sha256(archive.to_hex())))
 }
 pub fn unpack_page(raw: Bytes) -> str {
@@ -25,18 +26,21 @@ pub fn unpack_page(raw: Bytes) -> str {
   let section = read_varint(raw,size.next_pos+32)
   let end = section.next_pos+section.val
   if end > n-5 || section.val == 0 { return "" }
-  let dict = lz77_huff_decompress(raw,section.next_pos,end,size.val+6)
+  let dict = decode_profile(raw,section.next_pos,end,size.val+1+(size.next_pos-5))
   if dict.len() < 2 || dict.get(0) != 1 { return "" }
   let token = read_varint(dict,1)
   if token.val != size.val || token.next_pos+size.val != dict.len() { return "" }
   let data = dict.slice(token.next_pos,dict.len()).to_str()
-  if Crypto.sha256(data) != read_hex32(raw,size.next_pos) { return "" }
+  if Crypto.sha256(data) != raw.slice(size.next_pos,size.next_pos+32).to_hex() { return "" }
   data
 }
 verify archive_check {
   let input = "alpha beta gamma alpha beta gamma alpha beta gamma"
   let packed = pack_page(input)
   assert(unpack_page(packed) == input)
+  let empty = ByteBuf.new()
+  write_section(empty,compress_profile(Bytes.from_hex("00"),64,16))
+  assert(empty.to_bytes().to_hex() == "0a02000002000001000100")
   assert(unpack_page(packed.slice(0,packed.len()-1)) == "")
   packed.set(17,packed.get(17) ^ 1)
   assert(unpack_page(packed) == "")
