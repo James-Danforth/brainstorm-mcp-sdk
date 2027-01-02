@@ -21,7 +21,7 @@ if(mode==='sync'||mode==='check-sync'){
   mkdirSync(dir,{recursive:true})
   run('brainstorm',['apply','--strict'],['=== file brainstorm.toml ===','[package]',
     'name = "sync"','entry = "boundaries/main.bs"','[capabilities]','cli = true',
-    '[capabilities.fs]','read = ["**"]','write = ["mcp_sdk/**","web_mcp/core/**"]',
+    '[capabilities.fs]','read = ["**"]','write = ["web_mcp/core/**"]',
     '=== file boundaries/main.bs ===',read('examples/sync.bs.in')].join('\n'),dir)
   run('brainstorm',['build'],'',dir)
   execFileSync(join(dir,'dist',process.platform==='win32'?'sync.exe':'sync'),[exe,mode],

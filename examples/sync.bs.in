@@ -1,7 +1,6 @@
 boundary allow { Cli, Fs }
 
-// Package only the shared primitives. The standalone SDK must also build
-// with compilers that do not ship std.mcp or selective stdlib imports.
+// Package only the shared BSC cache codec primitives from Brainstorm's std.bsc.
 fn read_source(path: str) -> str {
   (Fs.read_text(path) ?? "").replace("\r\n","\n")
 }
@@ -19,23 +18,17 @@ fn publish(path: str, body: str, check: bool) -> bool {
 pub fn main() -> int {
   let root = (Cli.arg(0) ?? "") + "/stdlib/"
   let check = (Cli.arg(1) ?? "") != "sync"
-  let rpc = read_source(root+"mcp/core/jsonrpc.bs")
-  let router = read_source(root+"mcp/core/router.bs")
   let pack = read_source(root+"bsc/core/binpack.bs")
   let entropy = read_source(root+"bsc/core/entropy.bs")
-  let adapter = read_source("examples/router.bs.in")
-  let route_end = router.index_of("// Scalar returns")
   let pack_start = pack.index_of("pub fn zigzag_enc")
   let start = entropy.index_of("fn raw_symbols")
   let lz = entropy.index_of("pub fn compress_profile")
   let finish = entropy.index_of("pub fn huff_decompress")
-  if !rpc.contains("pub fn mcp_success") || route_end < 1 || adapter == "" ||
-     pack_start < 1 || start < 0 || lz <= start || finish <= lz || !entropy.contains("pub fn decode_profile") ||
+  if pack_start < 1 || start < 0 || lz <= start || finish <= lz || !entropy.contains("pub fn decode_profile") ||
      !pack.contains("while p < n {") {
     Cli.print("Unexpected stdlib layout. Check the selected Brainstorm checkout.")
     return 1
   }
-  let routes = router.slice(0,route_end).replace("mcp_route(","dispatch(").replace("McpRoute","Route").replace("mcp_","").replace("std.mcp.jsonrpc","mcp_sdk.core.jsonrpc")
   // The cache format supports at most four bytes per varint.
   let binary = pack.slice(0,pack_start).replace("while p < n {","while p < n && shift < 28 {")
   // Keep Huffman and LZ in separate compilation units for parallel builds.
@@ -43,7 +36,5 @@ pub fn main() -> int {
   let codec = "use web_mcp.core.bsc_pack.{read_varint, append_stream, decode_huffman}\n\n" + entropy.slice(lz,finish)
   if !publish("web_mcp/core/bsc_pack.bs",streams,check) { return 1 }
   if !publish("web_mcp/core/bsc_entropy.bs",codec,check) { return 1 }
-  if !publish("mcp_sdk/core/jsonrpc.bs",rpc.replace("mcp_",""),check) { return 1 }
-  if !publish("mcp_sdk/core/router.bs",routes+adapter,check) { return 1 }
   0
 }

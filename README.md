@@ -1,6 +1,6 @@
 # Brainstorm MCP SDK and Web Reader
 
-This repository contains the standalone SDK, scaffolding scripts and the Windows web reader. For the compiler-integrated `@tool` workflow and `brainstorm init --mcp`, see [Brainstorm's native MCP guide](https://github.com/James-Danforth/brainstorm/blob/master/docs/mcp.md).
+This repository contains the Brainstorm MCP SDK (`mcp_sdk/`), scaffolding scripts, and the Windows web reader.
 
 Windows x64 · Brainstorm 0.1.10 · WinHTTP and Winsock · no external runtime packages
 
@@ -77,14 +77,9 @@ The per-user cache is under %USERPROFILE%\.cache\web-mcp. URL hashes name the en
 
 ## Updating shared modules
 
-From this directory run `node sdk.mjs check-sync ../brainstorm` to compare the
-standalone sources against a sibling Brainstorm checkout. Run
-`node sdk.mjs sync ../brainstorm` to refresh them, then run the strict tests,
-release build and offline test suite. Normal builds need no sibling checkout.
-Edit the standard library for shared protocol and codec changes. The standalone
-tool check and response format live in `examples/router.bs.in`. The Brainstorm
-packaging tool in `examples/sync.bs.in` selects the required functions, adapts
-module names and caps cache varints at four bytes.
+The MCP protocol SDK (`mcp_sdk/`) lives directly in this repository.
+
+To sync the reader's BSC cache codecs against a sibling Brainstorm checkout (`stdlib/bsc`), run `node sdk.mjs check-sync ../brainstorm` to compare or `node sdk.mjs sync ../brainstorm` to refresh them, then run the strict tests, release build, and offline test suite. Normal builds need no sibling checkout. The packaging tool in `examples/sync.bs.in` selects the required BSC functions and caps cache varints at four bytes.
 
 ## BSC storage
 
